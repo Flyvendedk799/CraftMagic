@@ -189,3 +189,35 @@ describe('stampEdit', () => {
     expect(result.op).toBeNull();
   });
 });
+
+describe('in-place selection transforms', () => {
+  it('rotates a run in one reversible edit, preserving overlapping solids and neighbours', () => {
+    const grid = grid16();
+    const cell = (x: number, z: number) => voxelIndex(grid.size, x, 0, z);
+    const box = { min: { x: 1, y: 0, z: 2 }, max: { x: 3, y: 0, z: 2 } };
+    grid.voxels[cell(1, 2)] = 1;
+    grid.voxels[cell(2, 2)] = 1;
+    grid.voxels[cell(2, 3)] = 2;
+    const before = grid.voxels.slice();
+    const turned = rotateClip(copyRegion(grid, box.min, box.max));
+    const { op } = stampEdit(grid, turned, { x: 2, y: 0, z: 1 }, () => 1, 'merge', box);
+    expect(op?.indices.length).toBe(2);
+    op!.indices.forEach((index, i) => { grid.voxels[index] = op!.after[i]!; });
+    expect(grid.voxels[cell(1, 2)]).toBe(0);
+    expect(grid.voxels[cell(2, 1)]).toBe(1);
+    expect(grid.voxels[cell(2, 2)]).toBe(1);
+    expect(grid.voxels[cell(2, 3)]).toBe(2);
+    op!.indices.forEach((index, i) => { grid.voxels[index] = op!.before[i]!; });
+    expect(grid.voxels).toEqual(before);
+  });
+
+  it('clears holes inside the old footprint when mirroring', () => {
+    const grid = grid16();
+    const box = { min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 0, z: 0 } };
+    grid.voxels[0] = 1;
+    const flipped = mirrorClip(copyRegion(grid, box.min, box.max), 'x');
+    const { op } = stampEdit(grid, flipped, box.min, () => 1, 'merge', box);
+    expect(Array.from(op!.indices)).toEqual([0, 1]);
+    expect(Array.from(op!.after)).toEqual([0, 1]);
+  });
+});

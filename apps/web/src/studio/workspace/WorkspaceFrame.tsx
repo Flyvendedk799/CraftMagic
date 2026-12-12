@@ -27,7 +27,7 @@ import {
   type DockSide,
   type DockTab,
 } from './layout.js';
-import { DockProvider, WorkspaceDock } from './Docks.js';
+import { CanvasLayoutContext, DockProvider, WorkspaceDock } from './Docks.js';
 import { DocumentTabs } from './DocumentTabs.js';
 import { ResizeHandle } from './ResizeHandle.js';
 import { StudioIcon } from './Icon.js';
@@ -46,6 +46,8 @@ interface Props {
   signedIn: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  onSignIn?: () => void;
+  onPlace?: () => void;
   onMode: (mode: StudioMode) => void;
   onOpen: (href: string, confirmed?: boolean) => void;
   onFiles: () => void;
@@ -104,6 +106,16 @@ export function WorkspaceFrame(props: Props) {
     window.addEventListener('studio:save-error', failed);
     return () => window.removeEventListener('studio:save-error', failed);
   }, [active]);
+  const splitKey = mode === 'world' ? 'worldSplit' : 'split';
+  const split = layout[splitKey];
+  const setSplit = useCallback((value: typeof split) => {
+    setLayout(current => ({ ...current, [splitKey]: value }));
+  }, [setLayout, splitKey]);
+  const showCanvas = useCallback(() => {
+    setMobile('canvas');
+    if (mode !== 'build' && split === 'preview') setSplit('both');
+  }, [mode, split, setSplit]);
+  const canvasLayout = useMemo(() => ({ split, setSplit, showCanvas }), [split, setSplit, showCanvas]);
   const reveal = useCallback(
     (side: DockSide, tab: DockTab) => {
       setLayout((current) => ({
@@ -227,7 +239,30 @@ export function WorkspaceFrame(props: Props) {
     [layout.leftWidth, layout.rightWidth],
   );
   const dirty = presence?.dirty ?? false;
+  const signInToSave = mode === 'build' && !props.signedIn && props.onSignIn;
+  const saveLabel = saving || workbench?.saving ? 'Saving…'
+    : signInToSave ? 'Sign in to save' : workbench?.saveLabel ?? 'Save';
+  const map = session.recent.find((doc) => doc.mode === 'world');
+  const linked = Boolean(presence?.structureRowId);
+  const destinations = {
+    build: mode === 'arch' && workbench?.canOpenBuild
+      ? linked ? 'Edit the linked build' : 'Open this floorplan as editable blocks'
+      : 'Return to the block editor',
+    arch: linked && mode === 'build'
+      ? presence?.hasPlan ? 'Edit the linked floorplan' : 'Start a floorplan for this build'
+      : 'Open the floorplan workspace',
+    world: map ? `Return to ${map.title}` : 'Open the map workspace',
+  };
+  const handoff = mode === 'arch' && workbench?.canOpenBuild
+    ? { label: 'Edit blocks', hint: destinations.build, run: () => props.onMode('build') }
+    : mode === 'build' && props.onPlace
+      ? { label: 'Place on map', hint: 'Choose a spot for this library build in World', run: props.onPlace }
+      : mode === 'world' && workbench?.browseComponents
+        ? { label: 'Add a build', hint: 'Choose a library build to place', run: workbench.browseComponents }
+        : null;
+
   return (
+    <CanvasLayoutContext.Provider value={canvasLayout}>
     <DockProvider reveal={reveal}>
       <div
         className="workspace"
@@ -237,7 +272,7 @@ export function WorkspaceFrame(props: Props) {
         data-left={layout.leftVisible}
         data-right={layout.rightVisible}
         data-mobile={mobile}
-        data-split={layout.split}
+        data-split={split}
         style={variables}
       >
         <a className="workspace-skip" href="#workspace-stage">
@@ -254,9 +289,9 @@ export function WorkspaceFrame(props: Props) {
             <small>CRAFTMAGIC</small>
           </Link>
           <div className="workspace-header__file">
-            <button className="studio__file-action" onClick={props.onFiles}>
+            <button className="studio__file-action" onClick={props.onFiles} aria-label="Open" title="Open Studio files">
               <StudioIcon name="folder" />
-              Open
+              <span>Open</span>
             </button>
             <button
               className="studio__file-action"
@@ -293,21 +328,20 @@ export function WorkspaceFrame(props: Props) {
             >
               <StudioIcon name="settings" />
             </button>
-            <Link className="workspace-account" to="/dashboard">
-              {props.signedIn ? 'Account' : 'Sign in'}
-            </Link>
+            {props.signedIn ? (
+              <Link className="workspace-account" to="/dashboard">Account</Link>
+            ) : !signInToSave && (
+              <button className="workspace-account" onClick={props.onSignIn}>Sign in</button>
+            )}
             <button
               className="workspace-save"
-              onClick={() => void save()}
-              disabled={!workbench?.canSave || saving || workbench?.saving}
+              onClick={signInToSave || save}
+              disabled={!signInToSave && (!workbench?.canSave || saving || workbench?.saving)}
+              aria-label={saveLabel}
               title={workbench?.saveHint}
             >
               <StudioIcon name="save" />
-              <span>
-                {saving || workbench?.saving
-                  ? 'Saving…'
-                  : (workbench?.saveLabel ?? 'Save')}
-              </span>
+              <span>{saveLabel}</span>
             </button>
             <button
               className="workspace-primary"
@@ -330,6 +364,13 @@ export function WorkspaceFrame(props: Props) {
             setSession((current) => moveDocument(current, key, by))
           }
           onNew={() => setDialog('new')}
+          action={handoff && (
+            <button className="workspace-handoff" title={handoff.hint} onClick={handoff.run}>
+              <StudioIcon name={mode === 'build' ? 'world' : 'cube'} />
+              {handoff.label}
+              <StudioIcon name="arrow" />
+            </button>
+          )}
         />
         <div className="workspace-context">
           <nav
@@ -377,13 +418,7 @@ export function WorkspaceFrame(props: Props) {
                     );
                   }
                 }}
-                title={
-                  id === 'world'
-                    ? 'World · Compose terrain and place structures'
-                    : id === 'arch'
-                      ? 'Plan · Draw the floorplan for this structure'
-                      : 'Build · Edit blocks and materials'
-                }
+                title={mode === id ? undefined : destinations[id]}
               >
                 <StudioIcon
                   name={
@@ -400,8 +435,8 @@ export function WorkspaceFrame(props: Props) {
           <div className="workspace-breadcrumb studio__document" title={title}>
             <span className="workspace-breadcrumb__project">
               {mode === 'world'
-                ? 'Project'
-                : (presence?.project ?? 'Workspace')}
+                ? 'Map'
+                : linked ? 'Library' : 'This device'}
             </span>
             <StudioIcon name="chevron" />
             <strong className="workspace-breadcrumb__title">{title}</strong>
@@ -442,13 +477,11 @@ export function WorkspaceFrame(props: Props) {
             {mode !== 'build' && (
               <select
                 aria-label="Canvas layout"
-                value={layout.split}
-                onChange={(event) =>
-                  setLayout((current) => ({
-                    ...current,
-                    split: event.target.value as typeof current.split,
-                  }))
-                }
+                value={split}
+                onChange={(event) => {
+                  setSplit(event.target.value as typeof split);
+                  setMobile('canvas');
+                }}
               >
                 <option value="both">Split view</option>
                 <option value="primary">
@@ -729,5 +762,6 @@ export function WorkspaceFrame(props: Props) {
         )}
       </div>
     </DockProvider>
+    </CanvasLayoutContext.Provider>
   );
 }

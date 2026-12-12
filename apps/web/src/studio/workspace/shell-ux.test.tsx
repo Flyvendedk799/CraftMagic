@@ -20,6 +20,48 @@ const defaultFrameProps = {
 };
 
 describe('Workspace shell UX and navigation', () => {
+  it('keeps the document open for sign-in and exposes the next action for each editor', () => {
+    const onMode = vi.fn(), onSignIn = vi.fn(), onPlace = vi.fn(), browseComponents = vi.fn();
+    const props = {
+      ...defaultFrameProps,
+      onMode, onSignIn, onOpen: vi.fn(), onFiles: vi.fn(), onCommands: vi.fn(),
+      canUndo: false, canRedo: false, onUndo: vi.fn(), onRedo: vi.fn(),
+    };
+    const actions = { saveLabel: 'Save', canSave: false, save: vi.fn(), create: vi.fn() };
+    const { rerender } = render(
+      <MemoryRouter>
+        <WorkspaceFrame {...props} mode="build" signedIn={false}>Canvas</WorkspaceFrame>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in to save' }));
+    expect(onSignIn).toHaveBeenCalledOnce();
+    expect(props.onOpen).not.toHaveBeenCalled();
+
+    rerender(
+      <MemoryRouter>
+        <WorkspaceFrame {...props} mode="build" signedIn onPlace={onPlace}>Canvas</WorkspaceFrame>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Place on map' }));
+    expect(onPlace).toHaveBeenCalledOnce();
+
+    rerender(
+      <MemoryRouter>
+        <WorkspaceFrame {...props} mode="world" signedIn workbench={{ ...actions, browseComponents }}>Canvas</WorkspaceFrame>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Add a build' }));
+    expect(browseComponents).toHaveBeenCalledOnce();
+
+    rerender(
+      <MemoryRouter>
+        <WorkspaceFrame {...props} mode="arch" signedIn workbench={{ ...actions, canOpenBuild: true }}>Canvas</WorkspaceFrame>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Edit blocks' }));
+    expect(onMode).toHaveBeenCalledWith('build');
+  });
+
   it('renders mode switcher with accessible names and strong labels for all three modes', () => {
     const onMode = vi.fn();
     render(

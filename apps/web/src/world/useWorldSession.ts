@@ -59,7 +59,7 @@ export interface WorldSession {
   touch: () => void;
 
   commitCarve: (before: Overlay, after: Overlay, keys: string[]) => void;
-  commitPlacements: (next: WorldPlacement[]) => void;
+  commitPlacements: (next: WorldPlacement[], before?: WorldPlacement[]) => void;
   commitSettings: (mutate: (doc: WorldDoc) => WorldDoc) => void;
   rename: (name: string) => void;
 
@@ -236,10 +236,10 @@ export function useWorldSession(
   );
 
   const commitPlacements = useCallback(
-    (next: WorldPlacement[]) => {
+    (next: WorldPlacement[], before?: WorldPlacement[]) => {
       const doc = docRef.current;
       if (!doc) return;
-      if (history.push({ kind: 'placements', before: doc.placements, after: next })) note();
+      if (history.push({ kind: 'placements', before: before ?? doc.placements, after: next })) note();
       doc.placements = next;
       stamp();
       bump();

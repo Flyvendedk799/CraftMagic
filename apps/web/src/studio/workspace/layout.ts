@@ -81,6 +81,7 @@ export interface WorkspaceLayout {
   focus: boolean;
   density: 'comfortable' | 'compact';
   split: 'both' | 'primary' | 'preview';
+  worldSplit: 'both' | 'primary' | 'preview';
   active: Record<StudioMode, Record<DockSide, DockTab>>;
 }
 export function defaultLayout(): WorkspaceLayout {
@@ -93,6 +94,7 @@ export function defaultLayout(): WorkspaceLayout {
     focus: false,
     density: 'comfortable',
     split: 'both',
+    worldSplit: 'both',
     active: {
       build: { left: 'tools', right: 'inspect' },
       arch: { left: 'tools', right: 'inspect' },
@@ -122,6 +124,9 @@ export function readLayout(raw: string | null): WorkspaceLayout {
     result.split = ['both', 'primary', 'preview'].includes(v.split)
       ? v.split
       : 'both';
+    result.worldSplit = ['both', 'primary', 'preview'].includes(v.worldSplit)
+      ? v.worldSplit
+      : result.split;
     for (const mode of ['build', 'arch', 'world'] as const)
       for (const side of ['left', 'right'] as const) {
         if (

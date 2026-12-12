@@ -9,6 +9,7 @@
 
 export type LayoutToolId =
   | 'select'
+  | 'pan'
   | 'room'
   | 'wall'
   | 'door'
@@ -116,10 +117,18 @@ export const LAYOUT_TOOLS: readonly LayoutToolSpec[] = [
   {
     id: 'furnish',
     label: 'Furnish',
-    hint: 'Click to place a piece from the catalogue. Which piece, and its facing, are in the inspector.',
+    hint: 'Choose a piece below the drawing. R turns the next piece. Click to place as many as you need.',
     gesture: 'click',
     verb: 'place furniture',
     key: '0',
+  },
+  {
+    id: 'pan',
+    label: 'Pan',
+    hint: 'Drag to move the plan without changing it. Choose another tool to resume drawing.',
+    gesture: 'drag',
+    verb: 'pan',
+    key: 'h',
   },
 ];
 

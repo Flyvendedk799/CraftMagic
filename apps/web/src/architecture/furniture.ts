@@ -115,6 +115,10 @@ export function furnishingById(id: string): Furnishing {
 }
 
 /** Quarter-turns from the authored south facing, matching `registry.rotate`'s direction. */
+export function turnFurniture(facing: Face): Face {
+  return ({ south: 'west', west: 'north', north: 'east', east: 'south' } as const)[facing];
+}
+
 const TURNS: Record<Face, number> = { south: 0, west: 1, north: 2, east: 3 };
 
 /** The plan-space footprint of a piece at a position and facing. */

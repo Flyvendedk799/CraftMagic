@@ -7,3 +7,4 @@
 .studio__notice-link { padding: 3px; border: 0; background: transparent; color: #b4edc8; font: inherit; text-decoration: underline; cursor: pointer; }
 .studio__notice-close { margin-left: 10px; border: 0; background: transparent; color: #d9d3bb; cursor: pointer; font-size: 18px; }
 @media(max-width:760px){.studio__notice{top:130px;font-size:11px;}}
+.studio-account { padding: 18px 22px 24px; }

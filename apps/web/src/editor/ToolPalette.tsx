@@ -12,6 +12,7 @@
  */
 
 import type { BlockRef } from '@craftmagic/core';
+import { TOOL_IMPL } from './tools/registry.js';
 import { BlockPicker } from './BlockPicker.js';
 import { RegionPanel, type RegionAction } from './RegionPanel.js';
 import type { BoxCorner } from './tools/boxSelect.js';
@@ -82,8 +83,7 @@ export function ToolPalette(props: ToolPaletteProps) {
   const spec = TOOL_BY_ID[props.tool] ?? TOOLS[0]!;
   const brushSpan = props.brushRadius * 2 + 1;
   const hasShapeControls =
-    props.tool === 'select' ||
-    Boolean(props.region) ||
+    (props.tool === 'select' && Boolean(props.region)) ||
     props.tool === 'stamp' ||
     (props.tool === 'line' && Boolean(props.anchor)) ||
     props.tool === 'swap';
@@ -135,63 +135,65 @@ export function ToolPalette(props: ToolPaletteProps) {
       </div>
 
       {/* 2. Brushes & Precision Section */}
-      <div className="tools__section tools__section--brush-controls">
-        <div className="tools__section-header">
-          <span className="tools__section-title">Brush & Modifiers</span>
-        </div>
+      {TOOL_IMPL[props.tool].mirrorable && (
+        <div className="tools__section tools__section--brush-controls">
+          <div className="tools__section-header">
+            <span className="tools__section-title">{spec.usesBrush ? 'Brush & Modifiers' : 'Modifiers'}</span>
+          </div>
 
-        {spec.usesBrush && (
-          <div className="tools__row tools__row--brush">
-            <span className="tools__label">Brush</span>
+          {spec.usesBrush && (
+            <div className="tools__row tools__row--brush">
+              <span className="tools__label">Brush</span>
+              <button
+                type="button"
+                className="tools__step"
+                title="Smaller brush  (−)"
+                aria-label="Smaller brush"
+                disabled={props.brushRadius === 0}
+                onClick={() => props.onBrushRadius(props.brushRadius - 1)}
+              >
+                −
+              </button>
+              <span
+                className="tools__brush-size"
+                aria-label={`Brush size ${brushSpan} by ${brushSpan}`}
+              >
+                {brushSpan}×{brushSpan}
+              </span>
+              <button
+                type="button"
+                className="tools__step"
+                title="Larger brush  (+)"
+                aria-label="Larger brush"
+                disabled={props.brushRadius >= MAX_BRUSH_RADIUS}
+                onClick={() => props.onBrushRadius(props.brushRadius + 1)}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className="tools__shape"
+                title="Round or square brush  (B)"
+                onClick={() => props.onBrushShape(props.brushShape === 'ball' ? 'cube' : 'ball')}
+              >
+                {props.brushShape === 'ball' ? '● Round' : '■ Square'}
+              </button>
+            </div>
+          )}
+
+          <div className="tools__row tools__row--modifiers">
             <button
               type="button"
-              className="tools__step"
-              title="Smaller brush  (−)"
-              aria-label="Smaller brush"
-              disabled={props.brushRadius === 0}
-              onClick={() => props.onBrushRadius(props.brushRadius - 1)}
+              className="tools__toggle"
+              aria-pressed={props.symmetry}
+              title="Draw both halves at once — every place, erase, fill and line is mirrored across the build's middle."
+              onClick={() => props.onSymmetry(!props.symmetry)}
             >
-              −
-            </button>
-            <span
-              className="tools__brush-size"
-              aria-label={`Brush size ${brushSpan} by ${brushSpan}`}
-            >
-              {brushSpan}×{brushSpan}
-            </span>
-            <button
-              type="button"
-              className="tools__step"
-              title="Larger brush  (+)"
-              aria-label="Larger brush"
-              disabled={props.brushRadius >= MAX_BRUSH_RADIUS}
-              onClick={() => props.onBrushRadius(props.brushRadius + 1)}
-            >
-              +
-            </button>
-            <button
-              type="button"
-              className="tools__shape"
-              title="Round or square brush  (B)"
-              onClick={() => props.onBrushShape(props.brushShape === 'ball' ? 'cube' : 'ball')}
-            >
-              {props.brushShape === 'ball' ? '● Round' : '■ Square'}
+              ⇋ Symmetry {props.symmetry ? 'on' : 'off'}
             </button>
           </div>
-        )}
-
-        <div className="tools__row tools__row--modifiers">
-          <button
-            type="button"
-            className="tools__toggle"
-            aria-pressed={props.symmetry}
-            title="Draw both halves at once — every place, erase, fill and line is mirrored across the build's middle."
-            onClick={() => props.onSymmetry(!props.symmetry)}
-          >
-            ⇋ Symmetry {props.symmetry ? 'on' : 'off'}
-          </button>
         </div>
-      </div>
+      )}
 
       {/* 3. Shapes & Selection Section */}
       {hasShapeControls && (
@@ -269,7 +271,10 @@ export function ToolPalette(props: ToolPaletteProps) {
                 </>
               ) : (
                 <p className="clip__what clip__what--empty">
-                  Nothing copied yet. Switch to Box, choose Copy, and click two corners.
+                  Drag a box around the blocks, then choose Copy.{' '}
+                  <button type="button" className="tools__inline" onClick={() => props.onTool('select')}>
+                    Select with Box
+                  </button>
                 </p>
               )}
             </div>

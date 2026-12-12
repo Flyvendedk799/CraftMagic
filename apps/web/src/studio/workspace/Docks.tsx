@@ -27,6 +27,16 @@ const DOCK_TAB_ICONS: Record<DockTab, IconName> = {
   world: 'world',
 };
 
+export interface CanvasLayout {
+  split: WorkspaceLayout['split'];
+  setSplit: (split: WorkspaceLayout['split']) => void;
+  showCanvas: () => void;
+}
+export const CanvasLayoutContext = createContext<CanvasLayout | null>(null);
+export function useCanvasLayout() {
+  return useContext(CanvasLayoutContext);
+}
+
 type Slots = Partial<Record<`${DockSide}:${DockTab}`, HTMLElement>>;
 interface DockContextValue {
   enabled: true;

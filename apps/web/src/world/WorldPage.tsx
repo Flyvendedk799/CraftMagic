@@ -31,6 +31,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useReportPresence } from '../studio/presence.js';
+import { BrushSize, CanvasTool } from '../studio/workspace/CanvasTools.js';
+import { useCanvasLayout, useRevealDock } from '../studio/workspace/Docks.js';
 import { useRegisterWorkbench } from '../studio/workbench.js';
 import { composeMap, openInBuild, libRef, openMap, openPlan } from '../studio/handoff.js';
 import {
@@ -85,7 +87,7 @@ import { useZoomUndo } from '../studio/useZoomUndo.js';
 import { WORLD_SHORTCUTS } from './shortcuts.js';
 import { ShortcutHelp } from '../editor/ShortcutHelp.js';
 import { ActionIcon } from './WorldToolIcons.js';
-import { WORLD_TOOLS, dropCorner, placementFootprint, turnedAboutCentre, type WorldTool } from './toolset.js';
+import { WORLD_TOOLS, toolSpec, dropCorner, placementFootprint, turnedAboutCentre, type WorldTool } from './toolset.js';
 import './world.css';
 
 export function WorldPage() {
@@ -119,6 +121,16 @@ export function WorldPage() {
     dirtyLabel: 'the map',
   });
 
+  const reveal = useRevealDock();
+  const frameMap = useRef<(placement: WorldPlacement) => void>(null);
+  const browseComponents = useCallback(() => {
+    reveal?.('left', 'assets');
+    requestAnimationFrame(() => {
+      const section = document.getElementById('studio-section-world-shelf');
+      section?.dispatchEvent(new Event('studio:open-section'));
+      section?.scrollIntoView({ block: 'nearest' });
+    });
+  }, [reveal]);
   const [tool, setTool] = useState<WorldTool>('raise');
   const [brush, setBrush] = useState<TerrainBrush>({ radius: 12, strength: 2, falloff: 'smooth' });
   const [stratum, setStratum] = useState(0);
@@ -143,8 +155,22 @@ export function WorldPage() {
   const [requestedView, setRequestedView] = useState<RegionArea>({ rx0: 0, rz0: 0, rx1: 0, rz1: 0 });
   const [pinned, setPinned] = useState(false);
   const [showRegions, setShowRegions] = useState(true);
-  const [showPreview, setShowPreview] = useState(true);
+  const layout = useCanvasLayout();
+  const showCanvas = layout?.showCanvas;
+  const [standalonePreview, setStandalonePreview] = useState(true);
+  const showPreview = layout ? layout.split !== 'primary' : standalonePreview;
   const [notice, setNotice] = useState<string | null>(null);
+  const chooseTool = useCallback((next: WorldTool) => {
+    setTool(next);
+    if (next === 'place') browseComponents();
+    else showCanvas?.();
+  }, [browseComponents, showCanvas]);
+  const stepBrush = useCallback((direction: number) => {
+    setBrush(current => {
+      const step = Math.max(1, Math.round(current.radius * 0.2));
+      return { ...current, radius: Math.max(0, Math.min(128, current.radius + direction * step)) };
+    });
+  }, []);
   const worldOpenEpoch = useRef(0);
   const saveMap = useCallback(async () => {
     const ok = await session.save();
@@ -158,7 +184,8 @@ export function WorldPage() {
     navigate(composeMap(), { replace: true });
   }, [session, navigate]);
   useRegisterWorkbench('world', {
-    commands: WORLD_TOOLS.map(spec=>({id:`tool-${spec.id}`,label:`Tool: ${spec.label}`,hint:spec.hint,category:'Tools',shortcut:spec.key,checked:tool===spec.id,run:()=>setTool(spec.id)})),
+    browseComponents,
+    commands: WORLD_TOOLS.map(spec=>({id:`tool-${spec.id}`,label:`Tool: ${spec.label}`,hint:spec.hint,category:'Tools',shortcut:spec.key,checked:tool===spec.id,run:()=>chooseTool(spec.id)})),
     saveLabel: 'Save map',
     saving: session.saving,
     saveError: session.saveError,
@@ -284,12 +311,18 @@ export function WorldPage() {
     [doc, session, library, armedTurns],
   );
 
+  const finishPlacing = useCallback(() => {
+    setArmed(null);
+    setTool('select');
+  }, []);
+
   /** Picking from the shelf arms the component and hands the pointer the Place tool. */
   const armComponent = useCallback((entry: ShelfEntry) => {
     setArmed(entry);
     setArmedTurns(0);
     setTool('place');
-  }, []);
+    showCanvas?.();
+  }, [showCanvas]);
 
   /**
    * The two ways in from elsewhere: `?world=<id>` opens a named map, `?place=<row>` arms a
@@ -403,7 +436,7 @@ export function WorldPage() {
     if (entry) {
       armComponent(entry);
       void library.load(entry.id);
-      setNotice(`“${entry.name}” is armed — click the map to drop it.`);
+      setNotice(`Click the map to place “${entry.name}”.`);
     } else {
       setNotice('That build is not in your library, so it cannot be placed here.');
     }
@@ -495,9 +528,8 @@ export function WorldPage() {
     }
     if (key === 'Escape') {
       // One step back at a time: a disarmed Place tool first, then the selection.
-      if (armed) {
-        setArmed(null);
-        setTool('select');
+      if (tool === 'place') {
+        finishPlacing();
       } else if (selected) {
         setSelected(null);
       }
@@ -547,17 +579,14 @@ export function WorldPage() {
           strength: Math.round(Math.max(0.1, Math.min(16, current.strength + (up ? 0.5 : -0.5))) * 10) / 10,
         }));
       } else {
-        setBrush((current) => {
-          const step = Math.max(1, Math.round(current.radius * 0.2));
-          return { ...current, radius: Math.max(0, Math.min(128, current.radius + (up ? step : -step))) };
-        });
+        stepBrush(up ? 1 : -1);
       }
       return;
     }
     const match = WORLD_TOOLS.find((entry) => entry.key === key);
     if (match) {
       event.preventDefault();
-      setTool(match.id);
+      chooseTool(match.id);
     }
   };
 
@@ -575,8 +604,10 @@ export function WorldPage() {
       // lets go of the grid for the one that has to sit against something that is not on it.
       const step = free ? 1 : 4;
       const snap = (value: number, limit: number) => Math.max(0, Math.min(limit, Math.round(value / step) * step));
-      placement.x = snap(x, doc.settings.size.x - 1);
-      placement.z = snap(z, doc.settings.size.z - 1);
+      // Keep old history entries immutable through the live drag.
+      doc.placements = doc.placements.map((item) => item.id === id
+        ? { ...item, x: snap(x, doc.settings.size.x - 1), z: snap(z, doc.settings.size.z - 1) }
+        : item);
       setSculpting(true);
       session.touch();
     },
@@ -953,11 +984,11 @@ export function WorldPage() {
             <TerrainPanel
               settings={doc.settings}
               tool={tool}
-              onTool={setTool}
+              onTool={chooseTool}
               brush={brush}
               onBrush={setBrush}
               stratum={stratum}
-              onStratum={setStratum}
+              onStratum={(index) => { setStratum(index); showCanvas?.(); }}
               targetY={targetY}
               onTargetY={setTargetY}
               onShowHelp={() => setHelp(true)}
@@ -977,36 +1008,60 @@ export function WorldPage() {
               them rather than a run of text in the middle of the row, because it comes and
               goes and a row that reflows every time something is saved is unusable. */}
           <div className="world__stage-bar">
+            <CanvasTool tools={WORLD_TOOLS} value={tool} onChange={chooseTool} />
+            {toolSpec(tool).brush && (
+              <BrushSize radius={brush.radius} max={128} onStep={stepBrush} />
+            )}
+            {toolSpec(tool).stratum && (
+              <select className="world-ground-choice" aria-label="Paint ground" value={stratum}
+                onChange={event => {
+                  setStratum(Number(event.target.value));
+                  event.currentTarget.blur();
+                  showCanvas?.();
+                }}>
+                {doc.settings.strata.map((profile, index) =>
+                  <option key={profile.id} value={index}>{profile.label}</option>)}
+              </select>
+            )}
+            {toolSpec(tool).target && (
+              <label className="world-height-choice" title="Alt-click the terrain to sample a height">
+                {tool === 'carve' ? 'Ceiling' : 'Height'} {targetY}
+                <input type="range" min={doc.settings.minY} max={doc.settings.maxY} value={targetY}
+                  onChange={event => { setTargetY(Number(event.target.value)); showCanvas?.(); }} />
+              </label>
+            )}
             <div className="ui-bar">
-              <button
-                type="button"
-                className="ui-btn world__iconbtn"
-                title="Undo  (Ctrl+Z)"
-                aria-label="Undo"
-                disabled={!session.canUndo}
-                onClick={session.undo}
-              >
-                <ActionIcon glyph="undo" />
-              </button>
-              <button
-                type="button"
-                className="ui-btn world__iconbtn"
-                title="Redo  (Ctrl+Y)"
-                aria-label="Redo"
-                disabled={!session.canRedo}
-                onClick={session.redo}
-              >
-                <ActionIcon glyph="redo" />
-              </button>
-              <span className="ui-bar__sep" aria-hidden="true" />
+              {!layout && <>
+                <button
+                  type="button"
+                  className="ui-btn world__iconbtn"
+                  title="Undo  (Ctrl+Z)"
+                  aria-label="Undo"
+                  disabled={!session.canUndo}
+                  onClick={session.undo}
+                >
+                  <ActionIcon glyph="undo" />
+                </button>
+                <button
+                  type="button"
+                  className="ui-btn world__iconbtn"
+                  title="Redo  (Ctrl+Y)"
+                  aria-label="Redo"
+                  disabled={!session.canRedo}
+                  onClick={session.redo}
+                >
+                  <ActionIcon glyph="redo" />
+                </button>
+                <span className="ui-bar__sep" aria-hidden="true" />
+              </>}
               <label className="ui-check" title="Draw the region grid the map ships in">
                 <input type="checkbox" checked={showRegions} onChange={(e) => setShowRegions(e.target.checked)} />
                 Regions
               </label>
-              <label className="ui-check" title="Check the region you are working in, in 3D">
-                <input type="checkbox" checked={showPreview} onChange={(e) => setShowPreview(e.target.checked)} />
+              {!layout && <label className="ui-check" title="Check the region you are working in, in 3D">
+                <input type="checkbox" checked={showPreview} onChange={(e) => setStandalonePreview(e.target.checked)} />
                 3D
-              </label>
+              </label>}
               {pinned && (
                 <>
                   <span className="ui-bar__sep" aria-hidden="true" />
@@ -1046,6 +1101,10 @@ export function WorldPage() {
                 anchored to the map's own top-right corner and not to the stage's. */}
             <div className="world__mapwrap">
             <WorldMap
+              frameRef={frameMap}
+              onBrowse={browseComponents}
+              onFinishPlacing={finishPlacing}
+              onTurnGhost={() => setArmedTurns((turns) => ((turns + 1) % 4) as WorldPlacement['turns'])}
               doc={doc}
               revision={session.revision}
               tool={tool}
@@ -1070,9 +1129,12 @@ export function WorldPage() {
                 setNotice(`Painting ${doc.settings.strata[index]?.label ?? 'that ground'}.`);
               }}
               onMovePlacement={movePlacement}
-              onCommitPlacements={() => {
+              onCommitPlacements={(id, x, z) => {
                 setSculpting(false);
-                session.commitPlacements([...doc.placements]);
+                const moved = doc.placements.find((item) => item.id === id);
+                if (!moved || (moved.x === x && moved.z === z)) return;
+                const before = doc.placements.map((item) => item.id === id ? { ...item, x, z } : item);
+                session.commitPlacements(doc.placements, before);
               }}
               onBeginStroke={() => {
                 setSculpting(true);
@@ -1086,7 +1148,7 @@ export function WorldPage() {
               onCarve={carve}
               onPlaceAt={(x, z) => {
                 if (armed) placeAt(armed, x, z);
-                else setNotice('Pick a component on the right, then click the map to drop it.');
+                else browseComponents();
               }}
               onEdited={(x, z) => {
                 if (pinned) return;
@@ -1136,7 +1198,11 @@ export function WorldPage() {
             doc={doc}
             library={library}
             selected={selected}
-            onSelect={setSelected}
+            onSelect={(id) => {
+              finishPlacing();
+              setSelected(id);
+            }}
+            onBrowse={browseComponents}
             onAdd={armComponent}
             // Only while Place is the tool: an armed component under Select said "click the map to
             // drop it" over a map where a click would select instead.
@@ -1148,6 +1214,8 @@ export function WorldPage() {
             onFrame={(placement) => {
               const at = regionOfColumn(doc.settings.regionSize, placement.x, placement.z);
               showRegion(at.rx, at.rz);
+              frameMap.current?.(placement);
+              finishPlacing();
               setSelected(placement.id);
             }}
             onOpenBuild={(placement) => openBuild(placement.buildId)}

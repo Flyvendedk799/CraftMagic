@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToolPalette, type ToolPaletteProps } from './ToolPalette.js';
+import { DockProvider } from '../studio/workspace/Docks.js';
 import { ViewportStatus } from './ViewportStatus.js';
 import { InspectorLayers } from './InspectorLayers.js';
 import { LayersHud } from './LayersHud.js';
@@ -178,6 +179,14 @@ describe('Build Mode UI/UX Streamlining - ToolPalette & Docks (C1)', () => {
     expect(screen.getByText('Shapes & Selection')).not.toBeNull();
   });
 
+  it('offers a direct path from an empty Stamp to Box without inactive modifiers', () => {
+    const onTool = vi.fn();
+    render(<ToolPalette {...createMockProps({ tool: 'stamp', onTool })} />);
+    expect(screen.queryByRole('button', { name: /Symmetry/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Select with Box' }));
+    expect(onTool).toHaveBeenCalledWith('select');
+  });
+
   it('renders clipboard stamp controls in Shapes & Selection when tool is stamp', () => {
     const onStampMode = vi.fn();
     const onRotateClip = vi.fn();
@@ -274,6 +283,28 @@ describe('Build Mode Viewport HUD & Layer Feedback (C1/C2)', () => {
     expect(container.querySelector('.viewport-status__item--brush')).not.toBeNull();
     expect(container.querySelector('.viewport-status__item--symmetry')).not.toBeNull();
     expect(container.querySelector('.viewport-status__item--layer')).not.toBeNull();
+  });
+
+  it('opens the appropriate Studio dock directly from the active tool and material', () => {
+    const reveal = vi.fn();
+    render(
+      <DockProvider reveal={reveal}>
+        <ViewportStatus
+          tool="place"
+          block="minecraft:oak_planks"
+          brushRadius={0}
+          brushShape="ball"
+          symmetry={false}
+          layer={null}
+          isolate={false}
+          topLayer={15}
+        />
+      </DockProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Choose material · Oak Planks' }));
+    expect(reveal).toHaveBeenCalledWith('left', 'assets');
+    fireEvent.click(screen.getByRole('button', { name: 'Open tools · Place' }));
+    expect(reveal).toHaveBeenCalledWith('left', 'tools');
   });
 
   it('provides distinct visual indicator when a layer is isolated in production ViewportStatus', () => {

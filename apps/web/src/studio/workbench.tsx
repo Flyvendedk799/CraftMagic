@@ -21,6 +21,8 @@ export interface WorkbenchActions {
   saveLabel: string;
   save: () => void | Promise<unknown>;
   canSave: boolean;
+  canOpenBuild?: boolean;
+  browseComponents?: () => void;
   saveHint?: string;
   create: () => void;
   commands?: Command[];
@@ -79,6 +81,7 @@ export function useRegisterWorkbench(
       api?.refresh,
       actions.saveLabel,
       actions.canSave,
+      actions.canOpenBuild,
       actions.saveHint,
       actions.saving,
       actions.saveError,

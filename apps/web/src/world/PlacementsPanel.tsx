@@ -18,7 +18,8 @@ import { anchorY } from '@craftmagic/core';
 import { Section } from '../editor/Section.js';
 import type { BuildKind } from '../library/library.js';
 import type { ComponentLibrary, ShelfEntry } from '../library/components.js';
-import { libRef, openInBuild } from '../studio/handoff.js';
+import { StudioIcon } from '../studio/workspace/Icon.js';
+import { drawFloorplan, libRef, openInBuild } from '../studio/handoff.js';
 import { placementFootprint } from './toolset.js';
 import { spacingToNearest } from './guides.js';
 
@@ -27,6 +28,7 @@ export interface PlacementsPanelProps {
   library: ComponentLibrary;
   selected: string | null;
   onSelect: (id: string | null) => void;
+  onBrowse?: () => void;
   /** Arm a component for the Place tool. */
   onAdd: (entry: ShelfEntry) => void;
   /** Which one is armed, so the shelf shows what the next click will drop. */
@@ -87,6 +89,7 @@ export function StructureShelf(props: StructureShelfProps) {
       <input
         type="search"
         className="ui-input world__search"
+        aria-label="Filter components by name"
         placeholder="Filter by name"
         value={filter}
         onChange={(event) => setFilter(event.target.value)}
@@ -103,18 +106,32 @@ export function StructureShelf(props: StructureShelfProps) {
       {library.status === 'error' && <p className="world__hint">The library could not be reached.</p>}
       {armed && (
         <p className="world__armed" role="status">
-          Click the map to drop it — it stays armed for the next one.
+          Click to place copies on the map. R rotates the next copy. Press Esc when done.
         </p>
       )}
 
       {library.status === 'ready' && shelf.length === 0 && (
-        <p className="world__hint">
-          {kind === 'interior'
-            ? 'No interiors yet. Draw a floorplan in Architecture and save it — interiors are plans, structures are voxel builds.'
-            : kind === 'structure'
-              ? 'No structures yet. Save a build from the voxel editor and it shows up here.'
-              : 'Nothing saved yet. Make something in Build or draw one in Architecture, press “Save to library”, and it becomes a component you can place here.'}
-        </p>
+        <div className="world__hint">
+          {filter.trim() ? (
+            <>
+              No {kind === 'all' ? 'components' : kind + 's'} match “{filter.trim()}”.
+              <button type="button" className="ui-btn ui-btn--wide"
+                onClick={() => { setFilter(''); setKind('all'); }}>Show all components</button>
+            </>
+          ) : (
+            <>
+              {kind === 'interior'
+                ? 'Save a floorplan to your library to place it here.'
+                : kind === 'structure'
+                  ? 'Save a structure in Build to place it here.'
+                  : 'Save a build or floorplan to your library to place it on this map.'}
+              <div className="world__row">
+                {kind !== 'interior' && <Link className="ui-btn" to="/studio">Open Build</Link>}
+                {kind !== 'structure' && <Link className="ui-btn" to={drawFloorplan()}>Open Plan</Link>}
+              </div>
+            </>
+          )}
+        </div>
       )}
 
       {shelf.length > 0 && (
@@ -125,7 +142,7 @@ export function StructureShelf(props: StructureShelfProps) {
                 type="button"
                 className="shelf__item shelf__item--world"
                 aria-pressed={armed === entry.id}
-                title={`Arm “${entry.name}” — then click the map to drop it`}
+                title={`Choose “${entry.name}”, then click the map to place it`}
                 onClick={() => onAdd(entry)}
               >
                 <span className="shelf__name">{entry.name}</span>
@@ -159,13 +176,18 @@ export function PlacementsPanel(props: PlacementsPanelProps) {
       )}
 
       <Section id="world-placed" title="Placed" summary={`${doc.placements.length}`}>
+        {props.onBrowse && (
+          <button type="button" className="ui-btn ui-btn--wide" onClick={props.onBrowse}>
+            <StudioIcon name="plus" /> Place a component
+          </button>
+        )}
         {doc.placements.length === 0 ? (
-          <p className="world__hint">Pick a component from the shelf to drop it on the map.</p>
+          <p className="world__hint">Choose a saved build in Assets, then click the map to place it.</p>
         ) : (
           <ul className="world__placed">
             {doc.placements.map((entry) => (
               <li key={entry.id} data-selected={entry.id === selected ? 'true' : undefined}>
-                <button type="button" className="world__placed-row" onClick={() => props.onSelect(entry.id)}>
+                <button type="button" className="world__placed-row" aria-pressed={entry.id === selected} onClick={() => props.onSelect(entry.id)}>
                   <span className="world__placed-name">{entry.name}</span>
                   <span className="world__placed-at">
                     {entry.x}, {entry.z}
@@ -217,9 +239,41 @@ function PlacementInspector({
   const ground = doc.terrain.height[index] ?? doc.settings.minY;
   const resolvedY = anchorY(doc, placement, ground);
   const loaded = library.catalogue.has(placement.buildId);
+  const failed = library.failed.has(placement.buildId);
+  const copies = doc.placements.filter((item) => item.buildId === placement.buildId).length;
 
   return (
     <div className="world__inspector">
+      {failed ? (
+        <div className="world__warn" role="alert">
+          Couldn’t load the saved build. Check your connection or whether it’s still in your library.
+          <button type="button" className="ui-btn ui-btn--wide"
+            onClick={() => void library.reload(placement.buildId)}>Retry loading blocks</button>
+        </div>
+      ) : (
+        <>
+          <div className="world__source">
+            {onOpenBuild ? (
+              <button type="button" className="ui-btn ui-btn--primary" onClick={() => onOpenBuild(placement)}>
+                <StudioIcon name="cube" /> Edit blocks
+              </button>
+            ) : (
+              <Link className="ui-btn ui-btn--primary" to={openInBuild(libRef(placement.buildId))}>Edit blocks</Link>
+            )}
+            {onDrawPlan && (
+              <button type="button" className="ui-btn" onClick={() => onDrawPlan(placement)}
+                title="Open the floorplan on this plot">
+                <StudioIcon name="plan" /> Open plan
+              </button>
+            )}
+          </div>
+          <p className="world__hint">
+            {copies > 1
+              ? `Saving this build updates all ${copies} copies on this map.`
+              : 'Saving this build updates it on the map.'}
+          </p>
+        </>
+      )}
       <div className="world__grid2">
         <NumberField label="X" value={placement.x} onChange={(x) => onUpdate(placement.id, { x })} />
         <NumberField label="Z" value={placement.z} onChange={(z) => onUpdate(placement.id, { z })} />
@@ -287,40 +341,13 @@ function PlacementInspector({
         <div><dt>Elevation</dt><dd>y {resolvedY} (ground: {ground})</dd></div>
         <div><dt>Orientation</dt><dd>{placement.turns * 90}°</dd></div>
         <div><dt>Spacing</dt><dd>{spacing ? `${spacing.blocks} blocks to ${spacing.name}` : 'Nothing nearby'}</dd></div>
-        <div><dt>Blocks</dt><dd>{loaded ? 'Loaded' : 'Not fetched yet'}</dd></div>
+        <div><dt>Blocks</dt><dd>{loaded ? 'Loaded' : failed ? 'Unavailable' : 'Loading…'}</dd></div>
       </dl>
-
-      {/* The way back: a placement is a reference to a library row, and that row is what Build
-          edits. A placement whose row is gone says so rather than offering a link to a 404. */}
-      {library.failed.has(placement.buildId) ? (
-        <p className="world__hint">
-          The build this was placed from is no longer in your library, so it cannot be edited or
-          materialised — only removed.
-        </p>
-      ) : (
-        <p className="world__hint">
-          {onOpenBuild ? (
-            <button type="button" className="export__linkish" onClick={() => onOpenBuild(placement)}>
-              Open these blocks
-            </button>
-          ) : (
-            <Link to={openInBuild(libRef(placement.buildId))}>Open these blocks</Link>
-          )}
-          {' · '}
-          double-click the building on the map. It points at this build, so an edit here shows
-          on every placement of it.
-        </p>
-      )}
 
       <div className="world__row world__row--actions">
         <button type="button" className="ui-btn" title="Center map and 3D preview on this structure" onClick={() => onFrame(placement)}>
           Find on map
         </button>
-        {onDrawPlan && (
-          <button type="button" className="ui-btn" onClick={() => onDrawPlan(placement)}>
-            Draw a plan here
-          </button>
-        )}
         {onPathToRoad && (
           <button type="button" className="ui-btn" onClick={() => onPathToRoad(placement)}>
             Path to road

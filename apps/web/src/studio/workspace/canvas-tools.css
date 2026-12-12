@@ -1,0 +1,35 @@
+.studio .workspace select.canvas-tool {
+  flex: none;
+  width: 103px;
+  min-height: 31px;
+  padding: 4px 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  border-color: #38564a;
+  background-color: #1d312c;
+  cursor: pointer;
+}
+.canvas-brush {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  font: 11px var(--font-mono);
+  color: var(--text);
+  border: 1px solid var(--border);
+  background: var(--sunken);
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.canvas-brush span { min-width: 4ch; text-align: center; }
+.workspace .canvas-brush button {
+  padding: 0;
+  min-width: 27px;
+  min-height: 29px;
+  background: transparent;
+  border: 0;
+  font: 16px system-ui;
+}
+@media (pointer: coarse) {
+  .workspace .canvas-brush button { min-width: 32px; min-height: 34px; }
+}

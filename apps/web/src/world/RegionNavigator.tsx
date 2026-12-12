@@ -68,7 +68,8 @@ export interface RegionNavigatorProps {
 export function RegionNavigator(props: RegionNavigatorProps) {
   const { settings, cells, view, requested } = props;
   const counts = regionCount(settings);
-  const [open, setOpen] = useState(true);
+  // Leave the terrain clear until the user asks for the region grid.
+  const [open, setOpen] = useState(false);
 
   /**
    * The corner a drag started from.

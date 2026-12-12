@@ -1,4 +1,5 @@
-import { DockItem } from '../studio/workspace/Docks.js';
+import { CanvasTool } from '../studio/workspace/CanvasTools.js';
+import { DockItem, useCanvasLayout, useRevealDock } from '../studio/workspace/Docks.js';
 /**
  * Architecture mode.
  *
@@ -48,7 +49,7 @@ import { isTextEntry } from '../studio/undoKeys.js';
 import { redoProject, undoProject } from '../studio/journal.js';
 import { useJournalFlags, useZoomUndo } from '../studio/useZoomUndo.js';
 import { Section } from '../editor/Section.js';
-import { registerGeneratedBuild, registerLibraryBuild } from '../editor/builds.js';
+import { registerGeneratedBuild, registerPlanBuild, registerLibraryBuild } from '../editor/builds.js';
 import { openGuide, openInBuild, openPlan } from '../studio/handoff.js';
 import { notifyLibraryRow } from '../studio/libraryEvents.js';
 import { PromptPanel } from '../generate/PromptPanel.js';
@@ -82,7 +83,9 @@ import {
   type PlanItem,
 } from './plan.js';
 import { downloadPlan, listSaved, parsePlanFile, type SavedPlan } from './storage.js';
-import { TEMPLATES, templateById } from './templates.js';
+import { FURNISHINGS, turnFurniture } from './furniture.js';
+import type { FurnishItem } from './plan.js';
+import { addStarterRoom, TEMPLATES, templateById } from './templates.js';
 import { LAYOUT_TOOLS, LAYOUT_TOOL_BY_ID, layoutToolForKey, type LayoutToolId } from './toolset.js';
 import { usePlanSession } from './usePlanSession.js';
 import { validatePlan } from './validate.js';
@@ -125,6 +128,8 @@ export function ArchitecturePage() {
   const { plan } = session;
 
   const [tool, setTool] = useState<LayoutToolId>('room');
+  const [furniture, setFurniture] = useState<Pick<FurnishItem, 'itemId' | 'facing'>>({ itemId: 'chair', facing: 'south' });
+  const rotatePiece = useCallback(() => setFurniture(piece => ({ ...piece, facing: turnFurniture(piece.facing) })), []);
   const [floorIndex, setFloorIndex] = useState(0);
   /**
    * The selection, as a list.
@@ -146,6 +151,11 @@ export function ArchitecturePage() {
     [],
   );
   const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 6000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const [showBelow, setShowBelow] = useState(true);
   const [modelMode, setModelMode] = useState<ModelMode>('storey');
   const [view, setView] = useState<ViewRequest | null>(null);
@@ -156,6 +166,23 @@ export function ArchitecturePage() {
   const journal = useJournalFlags();
   /** The saved build the Place tool will drop. Armed from the Components panel. */
   const [placeChoice, setPlaceChoice] = useState<PlaceChoice | null>(null);
+  const showCanvas = useCanvasLayout()?.showCanvas;
+  const reveal = useRevealDock();
+  const openSection = useCallback((section: 'components' | 'inspector') => {
+    if (section === 'components') reveal?.('left', 'assets');
+    else reveal?.('right', 'inspect');
+    requestAnimationFrame(() => {
+      const node = document.getElementById('studio-section-layouter-' + section);
+      node?.dispatchEvent(new Event('studio:open-section'));
+      node?.scrollIntoView?.({ block: 'start' });
+    });
+  }, [reveal]);
+  const chooseTool = useCallback((next: LayoutToolId) => {
+    setTool(next);
+    setNotice(null);
+    if (next === 'place' && !placeChoice) openSection('components');
+    else showCanvas?.();
+  }, [openSection, placeChoice, showCanvas]);
   /** Bumped to ask the plan to re-frame; see `PlanCanvas`'s `fitNonce`. */
   const [fitNonce, setFitNonce] = useState(0);
   /**
@@ -224,9 +251,7 @@ export function ArchitecturePage() {
   /**
    * The plan document id that belongs to the open linked row.
    *
-   * `load()` swaps the drawing immediately, but the deferred compile lags by PREVIEW_DELAY.
-   * Without this, leaving Architecture in that window writes the *previous* plan's blocks
-   * into the newly opened library row. Writes wait until deferred and live plan share this id.
+   * Prevent writes while the previous drawing is still on screen during a row change.
    */
   const linkedPlanId = useRef<string | null>(null);
   useEffect(() => {
@@ -323,10 +348,19 @@ export function ArchitecturePage() {
 
   const deferred = useDeferred(plan, PREVIEW_DELAY);
   const built = useMemo(() => buildFrom(deferred, library.catalogue), [deferred, library.catalogue]);
-  const plot = useMemo(() => readPlot(), []);
+  const plot = useMemo(() => readPlot(linkedId), [linkedId]);
+  const [includePlot, setIncludePlot] = useState(true);
+  const showingPlot = Boolean(plot && includePlot);
+  const empty = countItems(plan) === 0;
+  // A mode switch can happen before the preview debounce runs. Compile on demand
+  // in that small window so the handoff includes the user's last gesture.
+  const currentBuild = useCallback(
+    () => deferred === plan ? built : buildFrom(plan, library.catalogue),
+    [built, deferred, plan, library.catalogue],
+  );
   const previewGrid = useMemo(
-    () => (plot && built.blockCount > 0 ? stampOnPlot(plot, built.grid) : built.grid),
-    [plot, built],
+    () => (plot && showingPlot ? (built.blockCount > 0 ? stampOnPlot(plot, built.grid) : plot.grid) : built.grid),
+    [plot, showingPlot, built],
   );
   const previewColors = useMemo(() => paletteColors(previewGrid.palette), [previewGrid.palette]);
   const previewFlags = useMemo(() => paletteFlags(previewGrid.palette), [previewGrid.palette]);
@@ -420,28 +454,17 @@ export function ArchitecturePage() {
     [selectedItems, session],
   );
 
-  /**
-   * Turn every selected placed build a quarter clockwise.
-   *
-   * Only placements: nothing else on a plan has a rotation. A room is a rectangle and turning
-   * one would mean resizing it, which is what the resize handles are for; a door already says
-   * which way it faces. So this is not a general "rotate the selection" — it is the one
-   * transform the one item kind that has an orientation actually has.
-   */
+  const canTurn = selectedItems.some(item => item.kind === 'place' || item.kind === 'furnish');
   const turn = useCallback(() => {
-    const placements = selectedItems.filter((item) => item.kind === 'place');
-    if (placements.length === 0) return;
-    session.commit((current) =>
-      placements.reduce(
-        (plan, item) =>
-          replaceItem(plan, item.id, {
-            ...item,
-            turns: (((item.turns + 1) % 4) as 0 | 1 | 2 | 3),
-          }),
-        current,
-      ),
-    );
-  }, [selectedItems, session]);
+    if (!canTurn) return;
+    session.commit(current => selectedItems.reduce((plan, item) => {
+      if (item.kind === 'furnish') return replaceItem(plan, item.id, { ...item, facing: turnFurniture(item.facing) });
+      if (item.kind === 'place') return replaceItem(plan, item.id, {
+        ...item, turns: ((item.turns + 1) % 4) as 0 | 1 | 2 | 3,
+      });
+      return plan;
+    }, current));
+  }, [selectedItems, session, canTurn]);
 
   const copy = useCallback(() => {
     if (selectedItems.length === 0) return;
@@ -512,8 +535,7 @@ export function ArchitecturePage() {
       const nextTool = layoutToolForKey(event.key);
       if (nextTool) {
         event.preventDefault();
-        setTool(nextTool);
-        setNotice(null);
+        chooseTool(nextTool);
         return;
       }
 
@@ -549,18 +571,21 @@ export function ArchitecturePage() {
           break;
         case 'r':
         case 'R':
-          if (selectedItems.some((item) => item.kind === 'place')) {
+          if (tool === 'furnish') {
+            event.preventDefault();
+            rotatePiece();
+          } else if (canTurn) {
             event.preventDefault();
             turn();
           }
           break;
         case '[':
           event.preventDefault();
-          setFloorIndex((index) => Math.max(0, index - 1));
+          if (activeFloor > 0) { setSelectedId(null); setFloorIndex(activeFloor - 1); }
           break;
         case ']':
           event.preventDefault();
-          setFloorIndex((index) => Math.min(plan.floors.length - 1, index + 1));
+          if (activeFloor + 1 < plan.floors.length) { setSelectedId(null); setFloorIndex(activeFloor + 1); }
           break;
         case 'ArrowLeft':
           if (selectedIds.length > 0) {
@@ -596,6 +621,10 @@ export function ArchitecturePage() {
   }, [
     session,
     selectedIds,
+    chooseTool,
+    tool,
+    canTurn,
+    rotatePiece,
     remove,
     nudge,
     turn,
@@ -621,21 +650,19 @@ export function ArchitecturePage() {
    * on demand rather than on every compile matters: the store is capped and persisted, and a
    * plan compiles on every keystroke.
    */
-  const writeLinkedRow = useCallback(() => {
-    if (!linkedId || auth.status !== 'signedIn' || built.blockCount === 0) return;
+  const writeLinkedRow = useCallback((snapshot?: Built) => {
+    if (!linkedId || auth.status !== 'signedIn') return;
     // Never write until the linked row has been loaded — otherwise a shared autosave with
     // another nonempty plan would overwrite the library drawing within the debounce window.
     if (!linkReady || loadedLink.current !== linkedId) return;
-    // And never write until the deferred compile is of *this* linked plan. `load()` swaps the
-    // drawing immediately; the preview lags, and an exit in that window used to save the
-    // previous building's blocks into the newly opened row.
-    const expected = linkedPlanId.current;
-    if (!expected || plan.id !== expected || deferred.id !== expected) return;
+    if (plan.id !== linkedPlanId.current) return;
+    const latest = snapshot ?? currentBuild();
+    if (latest.blockCount === 0) return;
     const overlay = linkedEdits ? EditOverlay.fromJSON(linkedEdits) : null;
     const grid: VoxelGrid = {
-      size: built.grid.size,
-      palette: built.grid.palette.slice(),
-      voxels: built.grid.voxels.slice(),
+      size: latest.grid.size,
+      palette: latest.grid.palette.slice(),
+      voxels: latest.grid.voxels.slice(),
     };
     if (overlay && overlay.size > 0) overlay.composite(grid);
     // Keep kind: a plan saved as an interior must stay on the Interiors shelf. Keep edits:
@@ -644,13 +671,13 @@ export function ArchitecturePage() {
     registerLibraryBuild(linkedId, {
       kind: 'program',
       name: plan.name || 'Structure',
-      program: built.program,
+      program: latest.program,
     });
     void saveToLibrary({
       id: linkedId,
       name: plan.name || 'Structure',
       grid,
-      program: built.program,
+      program: latest.program,
       detached: false,
       plan,
       keepEdits: true,
@@ -658,18 +685,20 @@ export function ArchitecturePage() {
     })
       .then(() => notifyLibraryRow(linkedId))
       .catch((error: unknown) => setImportError((error as Error).message));
-  }, [linkedId, auth.status, built, plan, deferred, linkedEdits, linkReady]);
+  }, [linkedId, auth.status, currentBuild, plan, linkedEdits, linkReady]);
 
   const handOff = useCallback(
     (where: 'editor' | 'guide') => {
       // Flush before leaving — the 800 ms debounce would otherwise be cancelled by unmount,
       // and Build would open the previous library version.
-      writeLinkedRow();
-      const id = linkedId ? `lib:${linkedId}` : registerGeneratedBuild(built.program);
+      const latest = currentBuild();
+      if (!latest.blockCount) return;
+      writeLinkedRow(latest);
+      const id = linkedId ? `lib:${linkedId}` : registerPlanBuild(plan.id, latest.program);
       if (where === 'editor') navigate(openInBuild(id));
       else window.open(openGuide(id), '_blank', 'noreferrer');
     },
-    [built.program, navigate, linkedId, writeLinkedRow],
+    [currentBuild, navigate, linkedId, writeLinkedRow, plan.id],
   );
 
   useEffect(() => {
@@ -680,13 +709,18 @@ export function ArchitecturePage() {
         writeLinkedRow();
         return `lib:${linkedId}`;
       }
-      if (built.blockCount === 0) return null;
-      writeLinkedRow();
-      return registerGeneratedBuild(built.program);
+      const latest = currentBuild();
+      if (latest.blockCount === 0) return null;
+      return registerPlanBuild(plan.id, latest.program);
     });
-  }, [built.program, built.blockCount, linkedId, writeLinkedRow]);
+  }, [currentBuild, linkedId, writeLinkedRow, plan.id]);
 
   const detachPlan = useCallback(() => {
+    const latest = currentBuild();
+    if (!latest.blockCount) {
+      setNotice('Add a room before detaching the building.');
+      return;
+    }
     const id = linkedId;
     loadedLink.current = null;
     linkedPlanId.current = null;
@@ -699,19 +733,19 @@ export function ArchitecturePage() {
       },
       { replace: true },
     );
-    if (id && auth.status === 'signedIn' && built.blockCount > 0) {
+    if (id && auth.status === 'signedIn') {
       void saveToLibrary({
         id,
         name: plan.name || 'Structure',
-        grid: built.grid,
-        program: built.program,
+        grid: latest.grid,
+        program: latest.program,
         detached: true,
         plan: null,
         kind: 'structure',
         keepEdits: true,
       });
     }
-  }, [linkedId, auth.status, built, plan, setSearchParams]);
+  }, [linkedId, auth.status, currentBuild, plan, setSearchParams]);
 
   // Recompile into the same library row. The edit layer is composited into the voxels the
   // map reads, and omitted from the body so the server keeps it as the override.
@@ -757,13 +791,14 @@ export function ArchitecturePage() {
   const generation = useGeneration(onGenerated);
   useRegisterWorkbench('arch', {
     commands: [
-      ...LAYOUT_TOOLS.map(spec => ({id:`tool-${spec.id}`,label:`Tool: ${spec.label}`,hint:spec.hint,category:'Tools',shortcut:spec.key,checked:tool===spec.id,run:()=>setTool(spec.id)})),
-      {id:'plan-frame',label:'Fit floorplan to view',category:'View',run:()=>setFitNonce(n=>n+1)},
+      ...LAYOUT_TOOLS.map(spec => ({id:`tool-${spec.id}`,label:`Tool: ${spec.label}`,hint:spec.hint,category:'Tools',shortcut:spec.key,checked:tool===spec.id,run:()=>chooseTool(spec.id)})),
+      {id:'plan-frame',label:'Fit floorplan to view',category:'View',run:()=>{showCanvas?.(); setFitNonce(n=>n+1);}},
       {id:'tools-help',label:'Keyboard shortcuts',category:'Help',shortcut:'?',run:()=>setHelp(true)},
     ],
     saveError: session.saveError,
     activity: generation.phase.kind !== 'idle' && generation.phase.kind !== 'failed' ? `AI · ${generation.phase.kind}` : null,
     saveLabel: 'Save draft',
+    canOpenBuild: built.blockCount > 0 || Boolean(linkedId),
     save: () => {
       if (!session.save()) throw new Error('Could not save the floorplan on this device. Download a copy or free storage and retry.');
       setNotice('Draft saved in this browser. Save to library for access on other devices.');
@@ -890,9 +925,9 @@ export function ArchitecturePage() {
   // the same room twice does not fight the camera the user has since moved.
   const focusKey = shown.focus ? JSON.stringify(shown.focus) : '';
   useEffect(() => {
-    if (!focusKey) return;
+    if (!focusKey || showingPlot) { frame(); return; }
     setView((prev) => ({ kind: 'iso', nonce: (prev?.nonce ?? 0) + 1, focus: JSON.parse(focusKey) }));
-  }, [focusKey]);
+  }, [focusKey, showingPlot, frame]);
 
   return (
     <div className="arch" data-plan-id={plan.id} data-dirty={session.dirty}>
@@ -929,7 +964,7 @@ export function ArchitecturePage() {
                 type="button"
                 className="ui-btn"
                 title={template.description}
-                onClick={() => loadFromUser(template.build())}
+                onClick={() => { if (loadFromUser(template.build())) chooseTool(template.id === 'blank' ? 'room' : 'select'); }}
               >
                 {template.name}
               </button>
@@ -954,10 +989,7 @@ export function ArchitecturePage() {
                 data-tool={spec.id}
                 aria-pressed={tool === spec.id}
                 title={`${spec.hint}  (${spec.key})`}
-                onClick={() => {
-                  setTool(spec.id);
-                  setNotice(null);
-                }}
+                onClick={() => chooseTool(spec.id)}
               >
                 <span className="tool-rail__key">{spec.key}</span>
                 {spec.label}
@@ -989,7 +1021,7 @@ export function ArchitecturePage() {
             </button>
           </div>
 
-          {notice && <p className="tool-rail__notice">{notice}</p>}
+
         </Section>
 
         <Section id="layouter-floors" title="Storeys" summary={`${plan.floors.length}`}>
@@ -1088,6 +1120,7 @@ export function ArchitecturePage() {
               // Arming the tool as well: picking a component and then having to find the Place
               // button is a step that exists only because the two live in different panels.
               setTool('place');
+              showCanvas?.();
               // Fetched now rather than at compile time, so the ghost under the cursor is the
               // building's real footprint before the click rather than after it.
               void library.load(entry.id);
@@ -1106,6 +1139,8 @@ export function ArchitecturePage() {
             onGo={(issue) => {
               if (issue.floorIndex !== undefined) setFloorIndex(issue.floorIndex);
               setSelectedId(issue.itemId ?? null);
+              chooseTool('select');
+              setFitNonce(n => n + 1);
             }}
           />
         </Section>
@@ -1291,8 +1326,8 @@ export function ArchitecturePage() {
           </div>
           <p className="site-panel__hint">
             {linkedId
-              ? 'This drawing is the plan for that library build. A change here recompiles the same structure, and hand edits stay as an override. Detach from plan is what makes the next hand-off a copy.'
-              : 'Build takes a copy of the compiled building. Save the plan onto a library build to keep the two linked.'}
+              ? 'Build opens this library structure with your hand edits intact. Detach to keep future plan changes separate.'
+              : 'Build opens a copy. Save to your library first to keep the drawing and blocks linked.'}
           </p>
         </Section>
 
@@ -1305,11 +1340,23 @@ export function ArchitecturePage() {
       </section>
 
       <div className="arch__plan">
-        <div className="studio__surface-tag" aria-hidden="true">FLOORPLAN <span>·</span> 2D</div>
+        <div className="plan-quick">
+          <CanvasTool tools={LAYOUT_TOOLS} value={tool} onChange={chooseTool} />
+          {plan.floors.length > 1 && (
+            <select aria-label="Active storey" value={activeFloor} onChange={event => {
+              setFloorIndex(Number(event.target.value));
+              setSelectedId(null);
+              event.currentTarget.blur();
+            }}>
+              {plan.floors.map((floor, index) => <option value={index} key={index}>{floor.name}</option>)}
+            </select>
+          )}
+        </div>
         <PlanCanvas
           plan={plan}
           floorIndex={activeFloor}
           tool={tool}
+          furniture={furniture}
           placeChoice={placeChoice}
           placeSizes={placeSizes}
           selectedIds={selectedIds}
@@ -1325,49 +1372,79 @@ export function ArchitecturePage() {
           onHover={setHover}
         />
 
-        {/* An empty plan used to be an empty grey rectangle with a grid on it, which says
-            nothing about what the rectangle is for. Pointer-transparent, so it never gets in
-            the way of the first drag — which is also what dismisses it. */}
-        {countItems(plan) === 0 && (
+        {empty && (
           <div className="arch__plan-empty">
-            <p className="arch__plan-empty__title">Nothing drawn yet</p>
+            <p className="arch__plan-empty__title">
+              {tool === 'room' ? 'Drag to draw your first room' : LAYOUT_TOOL_BY_ID[tool].label}
+            </p>
             <p className="arch__plan-empty__body">
-              Pick <strong>Room</strong> and drag out a rectangle, or start from one of the
-              templates on the left.
+              {tool === 'room'
+                ? <>Start with at least <strong>3 × 3 blocks</strong>. Add a door by pressing <strong>4</strong> and clicking a wall.</>
+                : LAYOUT_TOOL_BY_ID[tool].hint}
             </p>
           </div>
         )}
+        {notice && <p className="arch__feedback" role="status">{notice}</p>}
 
-        <aside className="hover-readout arch__readout">
+        {selectedItems.length > 0 && tool === 'select' ? (
+          <div className="plan-selection" role="group" aria-label="Floorplan selection actions">
+            <button type="button" onClick={() => openSection('inspector')}>
+              {selectedItems.length > 1 ? `Arrange ${selectedItems.length}` : 'Inspect'}
+            </button>
+            <button type="button" onClick={duplicate} title="Duplicate selection · Ctrl D">Duplicate</button>
+            {canTurn &&
+              <button type="button" onClick={turn} title="Rotate selection · R">↻ 90°</button>}
+            <button type="button" onClick={remove} aria-label="Delete floorplan selection">Delete</button>
+            <button type="button" onClick={() => setSelectedId(null)} aria-label="Clear floorplan selection">×</button>
+          </div>
+        ) : tool === 'furnish' ? (
+          <div className="plan-selection plan-furniture" role="group" aria-label="Furniture placement">
+            <select aria-label="Furniture piece" value={furniture.itemId} onChange={event => {
+              const itemId = event.target.value;
+              setFurniture(current => ({ ...current, itemId }));
+              event.currentTarget.blur();
+            }}>
+              {FURNISHINGS.map(piece => <option key={piece.id} value={piece.id}>{piece.label} · {piece.w}×{piece.d}</option>)}
+            </select>
+            <button type="button" onClick={rotatePiece} title="Rotate next piece · R" aria-label={`Rotate next piece, facing ${furniture.facing}`}>↻ {furniture.facing}</button>
+            <button type="button" onClick={() => chooseTool('select')}>Done</button>
+          </div>
+        ) : tool === 'place' ? (
+          <div className="plan-selection">
+            <button type="button" onClick={() => openSection('components')}>{placeChoice?.name ?? 'Choose a component'}</button>
+            <button type="button" onClick={() => chooseTool('select')}>Done</button>
+          </div>
+        ) : <aside className="hover-readout arch__readout">
           {hover ? (
             <>
               <strong>
                 x {hover.x}, z {hover.z}
               </strong>
-              {plan.floors[activeFloor]?.name} · click to {LAYOUT_TOOL_BY_ID[tool].verb}
+              {plan.floors[activeFloor]?.name} · {LAYOUT_TOOL_BY_ID[tool].gesture} to {LAYOUT_TOOL_BY_ID[tool].verb}
             </>
           ) : (
-            <>scroll to zoom · middle-drag to pan · [ and ] change storey</>
+            <>{LAYOUT_TOOL_BY_ID[tool].gesture === 'drag' ? 'Drag' : 'Tap'} to {LAYOUT_TOOL_BY_ID[tool].verb} · H to pan</>
           )}
-        </aside>
+        </aside>}
       </div>
 
-      <div className="arch__model">
-        <div className="studio__surface-tag" aria-hidden="true">LIVE MODEL <span>·</span> 3D</div>
+      <div className="arch__model" aria-busy={deferred !== plan}>
+        <div className="studio__surface-tag" aria-hidden="true">{deferred !== plan ? 'UPDATING' : 'LIVE MODEL'} <span>·</span> 3D</div>
         <EditorCanvas
           grid={previewGrid}
           paletteColors={previewColors}
           paletteFlags={previewFlags}
-          clip={plot ? null : shown.clip}
+          clip={showingPlot ? null : shown.clip}
           view={view}
-          onClick={onModelClick}
+          onClick={showingPlot ? undefined : onModelClick}
         />
 
         {/* Says which storey you are looking at, because every mode but Whole shows one and
             the plan beside it is the only other thing that knows which. */}
         <p className="model-caption">
-          {plot ? <>On {plot.label}’s plot · terrain and neighbours stay in view. </> : null}
-          {modelMode === 'whole' ? (
+          {showingPlot && plot ? (
+            <>Plot · {plot.label}</>
+          ) : modelMode === 'whole' ? (
             <>Whole building · {plan.floors.length} storey{plan.floors.length === 1 ? '' : 's'}</>
           ) : shown.fallback ? (
             <em>{shown.fallback}</em>
@@ -1378,18 +1455,36 @@ export function ArchitecturePage() {
           )}
         </p>
 
+        {empty && !showingPlot && plan.site.x >= 10 && plan.site.z >= 8 && (
+          <div className="arch__starter">
+            <p>Start with a room and a door</p>
+            <button type="button" className="ui-btn" onClick={() => {
+              const { plan: next, room } = addStarterRoom(plan);
+              session.commit(next);
+              setFloorIndex(0);
+              setSelectedId(room.id);
+              chooseTool('select');
+              setFitNonce(n => n + 1);
+              setNotice('Press 5 and click a wall to add windows. Press 2 to draw another room.');
+            }}>Add 10 × 8 room</button>
+          </div>
+        )}
+
         <div className="arch__model-bar">
           {/* Three ways to look at the same building, not a checkbox: "cut at this storey"
               only ever answered one of the three questions people actually have, and the two
               it did not answer are the ones a plan with more than one room raises. */}
           <span className="ui-seg model-modes" role="group" aria-label="How much of the building to show">
+            {plot && <button type="button" aria-pressed={showingPlot}
+              title="Show the building on its plot with nearby terrain"
+              onClick={() => setIncludePlot(true)}>Plot</button>}
             {MODEL_MODES.map((entry) => (
               <button
                 key={entry.id}
                 type="button"
-                aria-pressed={modelMode === entry.id}
+                aria-pressed={!showingPlot && modelMode === entry.id}
                 title={entry.hint}
-                onClick={() => setModelMode(entry.id)}
+                onClick={() => { setIncludePlot(false); setModelMode(entry.id); }}
               >
                 {entry.label}
               </button>

@@ -10,6 +10,7 @@ export function DocumentTabs({
   onPin,
   onMove,
   onNew,
+  action,
 }: {
   tabs: WorkspaceDocument[];
   active: string;
@@ -19,6 +20,7 @@ export function DocumentTabs({
   onPin: (key: string) => void;
   onMove: (key: string, by: -1 | 1) => void;
   onNew: () => void;
+  action?: React.ReactNode;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -27,13 +29,14 @@ export function DocumentTabs({
     const activeEl = listRef.current?.querySelector<HTMLElement>(
       '.workspace-tab[data-active="true"]',
     );
-    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
-      activeEl.scrollIntoView({
-        behavior: 'smooth',
-        block: 'nearest',
-        inline: 'nearest',
-      });
-    }
+    const list = listRef.current;
+    if (!activeEl || !list || typeof activeEl.scrollIntoView !== 'function') return;
+    const reveal = () => activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    return () => observer.disconnect();
   }, [active, tabs.length]);
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
@@ -71,6 +74,7 @@ export function DocumentTabs({
                   (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
                 ) {
                   event.preventDefault();
+                  event.stopPropagation();
                   onMove(tab.key, event.key === 'ArrowLeft' ? -1 : 1);
                   return;
                 }
@@ -83,6 +87,7 @@ export function DocumentTabs({
                 if (event.key === 'End') next = tabs.length - 1;
                 if (next !== null) {
                   event.preventDefault();
+                  event.stopPropagation();
                   const item = tabs[next]!;
                   onOpen(item.href);
                   requestAnimationFrame(() =>
@@ -93,6 +98,7 @@ export function DocumentTabs({
                 }
                 if (event.key === 'Delete' && !tab.pinned) {
                   event.preventDefault();
+                  event.stopPropagation();
                   onClose(tab.key);
                 }
               }}
@@ -149,6 +155,7 @@ export function DocumentTabs({
       >
         <StudioIcon name="plus" />
       </button>
+      {action}
     </div>
   );
 }

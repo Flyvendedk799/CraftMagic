@@ -111,6 +111,7 @@ export function useComponentLibrary(plan: LayoutPlan): ComponentLibrary {
  */
 export function useComponents(referencedIds: readonly string[]): ComponentLibrary {
   const auth = useAuth();
+  const [shelfRevision, setShelfRevision] = useState(0);
   const [shelf, setShelf] = useState<ShelfEntry[]>([]);
   const [status, setStatus] = useState<ComponentLibrary['status']>('loading');
   const [catalogue, setCatalogue] = useState<Map<string, LoadedComponent>>(new Map());
@@ -151,7 +152,7 @@ export function useComponents(referencedIds: readonly string[]): ComponentLibrar
     return () => {
       cancelled = true;
     };
-  }, [auth.status]);
+  }, [auth.status, shelfRevision]);
 
   const load = useCallback((id: string): Promise<LoadedComponent | null> => {
     const already = known.current.get(id);
@@ -229,8 +230,9 @@ export function useComponents(referencedIds: readonly string[]): ComponentLibrar
   // Build (and linked Architecture) write the same library row a placement points at.
   // Drop the cached blocks so the map shows the edit without a full page reload.
   useEffect(() => onLibraryRow((id) => {
-    void reload(id);
-  }), [reload]);
+    setShelfRevision((revision) => revision + 1);
+    if (known.current.has(id) || inFlight.current.has(id) || referencedIds.includes(id)) void reload(id);
+  }), [reload, referencedIds]);
 
   /**
    * The referenced ids as one stable key.

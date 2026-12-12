@@ -17,12 +17,14 @@ import { EditorPage } from '../editor/EditorPage.js';
 import { ArchitecturePage } from '../architecture/ArchitecturePage.js';
 import { deleteSaved, listSaved, savePlan } from '../architecture/storage.js';
 import { WorldPage } from '../world/WorldPage.js';
+import { AccountPanel } from '../library/AccountPanel.js';
+import { WorkspaceModal } from './workspace/Modal.js';
 import { useAuth } from '../library/auth.js';
 import { deleteBuild, listBuilds, renameBuild, type LibraryBuild } from '../library/library.js';
 import { localStore, remoteStore, type SavedWorld } from '../world/api.js';
 import { CommandPalette, type Command } from './CommandPalette.js';
 import { StudioFiles, type StudioFileKind } from './StudioFiles.js';
-import { composeMap, drawFloorplan, libRef, libRowId, openGuide, openInBuild, openMap, openPlan, placeOnMap, planForBuild } from './handoff.js';
+import { composeMap, drawFloorplan, lastMapId, libRef, libRowId, openGuide, openInBuild, openMap, openPlan, placeOnMap, planForBuild } from './handoff.js';
 import { takePlanHandoff } from './handoffBridge.js';
 import { bindZoom, redoProject, undoProject, invalidateJournalDocument, type JournalFrame } from './journal.js';
 import { useUndoKeys } from './undoKeys.js';
@@ -85,6 +87,7 @@ function StudioShell() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const mode = parseMode(searchParams.get('mode'));
+  const [signIn, setSignIn] = useState(false);
   const [palette, setPalette] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [filesLoading, setFilesLoading] = useState(false);
@@ -92,13 +95,17 @@ function StudioShell() {
   const [, setFilesRevision] = useState(0);
   const [documentRevision, setDocumentRevision] = useState(0);
   const auth = useAuth();
+  const needsAccount = mode === 'build' && auth.status === 'anonymous';
+  useEffect(() => {
+    if (auth.status === 'signedIn') setSignIn(false);
+  }, [auth.status]);
   // Every editor gets its own return address. A mode switch must not quietly turn a named
   // map into the browser draft or a selected build into the empty plot.
   const returnTo = useRef<Partial<Record<StudioMode, string>>>(restoreOpenDocuments());
   useEffect(() => {
     const own = new URLSearchParams();
     for (const [key, value] of searchParams) {
-      if (ownsParam(mode, key)) own.set(key, value);
+      if (key !== 'place' && ownsParam(mode, key)) own.set(key, value);
     }
     const modeValue = modeParam(mode);
     if (modeValue) own.set('mode', modeValue);
@@ -149,11 +156,12 @@ function StudioShell() {
       event.preventDefault();
       event.stopImmediatePropagation();
       const action = workbenchRef.current;
-      requestWorkbenchSave(action);
+      if (needsAccount) setSignIn(true);
+      else requestWorkbenchSave(action);
     };
     window.addEventListener('keydown', onSave, true);
     return () => window.removeEventListener('keydown', onSave, true);
-  }, []);
+  }, [needsAccount]);
   const confirmLeave = useConfirmLeave();
 
   const openFrame = useCallback(
@@ -391,7 +399,7 @@ function StudioShell() {
         id: `lib-place-${build.id}`,
         label: `Place on map: ${build.name}`,
         hint: 'World — armed in the Place tool',
-        run: () => navigate(placeOnMap(build.id)),
+        run: () => navigate(placeOnMap(build.id, lastMapId())),
       });
       list.push({
         id: `lib-guide-${build.id}`,
@@ -446,7 +454,8 @@ function StudioShell() {
     }
 
     if (workbench) {
-      if (workbench.canSave) list.unshift({ id: 'file-save', label: workbench.saveLabel, hint: workbench.saveHint ?? 'Save the current document', run: () => requestWorkbenchSave(workbench) });
+      if (needsAccount) list.unshift({ id: 'file-save', label: 'Sign in to save', hint: 'Keep this build in your library', run: () => setSignIn(true) });
+      else if (workbench.canSave) list.unshift({ id: 'file-save', label: workbench.saveLabel, hint: workbench.saveHint ?? 'Save the current document', run: () => requestWorkbenchSave(workbench) });
       list.unshift({ id: 'file-new', label: 'New document', hint: 'Start a new document in this workspace', run: () => window.dispatchEvent(new Event('studio:new-document')) });
     }
     list.unshift(
@@ -483,7 +492,7 @@ function StudioShell() {
 
     if (workbench?.commands) list.unshift(...workbench.commands);
     return list;
-  }, [palette, mode, searchParams, navigate, setMode, maps, libraryBuilds, confirmLeave, presence.structureRowId, presence.hasPlan, workbench, openOutput]);
+  }, [palette, mode, searchParams, navigate, setMode, maps, libraryBuilds, confirmLeave, presence.structureRowId, presence.hasPlan, workbench, openOutput, needsAccount]);
 
   // Resolved once per render rather than inside the JSX: mounting through a variable is what
   // keeps "which page" and "which pill is lit" reading from the same table.
@@ -527,6 +536,10 @@ function StudioShell() {
     <div className="studio">
       <WorkspaceFrame mode={mode} href={`/studio?${searchParams}`} title={documentName} presence={currentPresence}
         workbench={workbench} signedIn={auth.status === 'signedIn'} canUndo={journal.canUndo} canRedo={journal.canRedo}
+        onSignIn={() => setSignIn(true)}
+        onPlace={mode === 'build' && currentPresence?.structureRowId
+          ? () => navigate(placeOnMap(currentPresence.structureRowId!, lastMapId()))
+          : undefined}
         onMode={setMode} onOpen={openFile} onFiles={() => setFilesOpen(true)} onCommands={() => setPalette(true)}
         onUndo={undoProject} onRedo={redoProject}>
         <Mounted key={`${canonicalDocument(`/studio?${searchParams}`)?.key ?? mode}:${documentRevision}`} />
@@ -575,6 +588,15 @@ function StudioShell() {
         </p>
       )}
 
+      {signIn && (
+        <WorkspaceModal title="Sign in to CraftMagic" onClose={() => setSignIn(false)}>
+          <div className="studio-account">
+            <AccountPanel initiallyOpen invitation={needsAccount
+              ? 'Your build stays open. After signing in, choose Save to library. You can also download a schematic from Deliver without an account.'
+              : 'Your document stays open while you sign in.'} />
+          </div>
+        </WorkspaceModal>
+      )}
       {palette && <CommandPalette commands={commands} onClose={() => setPalette(false)} />}
       {filesOpen && <StudioFiles
         builds={libraryBuilds}

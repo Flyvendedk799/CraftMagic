@@ -184,6 +184,8 @@ export function stampEdit(
   at: Cell,
   resolve: (ref: BlockRef) => number,
   mode: StampMode = 'merge',
+  // For in-place transforms, vacate the old footprint in this same undo entry.
+  sourceBox?: { min: Cell; max: Cell },
 ): StampResult {
   const builder = new EditBuilder(grid, Math.min(clip.voxels.length, 1 << 16));
   const { size } = grid;
@@ -191,6 +193,23 @@ export function stampEdit(
   // asking it per cell would turn a linear scan into a per-voxel one.
   const slots = new Map<number, number>();
   let truncated = false;
+
+  if (sourceBox) {
+    // Each index must occur once. Overlapping solid cells are handled by the stamp
+    // below, including cells whose final value is unchanged.
+    const { min, max } = sourceBox;
+    for (let y = min.y; y <= max.y; y++) {
+      for (let z = min.z; z <= max.z; z++) {
+        for (let x = min.x; x <= max.x; x++) {
+          const cx = x - at.x, cy = y - at.y, cz = z - at.z;
+          if (cx >= 0 && cy >= 0 && cz >= 0 &&
+              cx < clip.size.x && cy < clip.size.y && cz < clip.size.z &&
+              (mode === 'replace' || clip.voxels[voxelIndex(clip.size, cx, cy, cz)])) continue;
+          builder.setAt(x, y, z, AIR_INDEX);
+        }
+      }
+    }
+  }
 
   for (let y = 0; y < clip.size.y; y++) {
     const ty = at.y + y;

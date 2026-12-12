@@ -91,6 +91,16 @@ export function placeOnMap(rowId: string, worldId?: string | null): string {
   return studio('world', { world: worldId ?? null, place: libRowId(rowId) ?? rowId });
 }
 
+/** Placement is a one-shot tool choice. Returning to World should only restore the map. */
+export function lastMapId(): string | null {
+  try {
+    const href = JSON.parse(sessionStorage.getItem('craftmagic.studio.openDocuments') ?? '{}').world;
+    const url = new URL(href, window.location.origin);
+    return url.origin === window.location.origin && url.pathname === '/studio' &&
+      url.searchParams.get('mode') === 'world' ? url.searchParams.get('world') : null;
+  } catch { return null; }
+}
+
 /** Open a named map in World mode. */
 export function openMap(worldId: string): string {
   return studio('world', { world: worldId });

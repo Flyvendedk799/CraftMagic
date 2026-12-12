@@ -10,6 +10,7 @@ import { voxelIndex, type VoxelGrid, type WorldPlacement } from '@craftmagic/cor
 import type { RegionArea } from '@craftmagic/core';
 
 export interface PlotContext {
+  buildId: string;
   grid: VoxelGrid;
   /** Placement footprint in that grid's local coordinates. */
   ox: number;
@@ -26,8 +27,8 @@ export function offerPlot(context: PlotContext): void {
   current = context;
 }
 
-export function readPlot(): PlotContext | null {
-  return current;
+export function readPlot(buildId: string | null | undefined): PlotContext | null {
+  return current?.buildId === buildId ? current : null;
 }
 
 export function plotFromView(
@@ -38,6 +39,7 @@ export function plotFromView(
 ): PlotContext {
   const turned = placement.turns === 1 || placement.turns === 3;
   return {
+    buildId: placement.buildId,
     grid: {
       size: grid.size,
       palette: grid.palette.slice(),

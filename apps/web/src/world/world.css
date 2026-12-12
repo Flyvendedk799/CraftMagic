@@ -1221,3 +1221,106 @@
     width: 9.5rem;
   }
 }
+
+/* Keep linked edits visible even when the map has dozens of placements. */
+.world__placed {
+  max-height: 22vh;
+  overflow-y: auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.world__source,
+.world__inspector .world__row--actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr));
+  gap: var(--space-2);
+  margin-top: 0.5rem;
+}
+
+.world__source .ui-btn,
+.world__inspector .world__row--actions .ui-btn {
+  padding-inline: 0.35rem;
+  white-space: normal;
+}
+
+.world__hint,
+.world__warn {
+  overflow-wrap: anywhere;
+}
+
+/* Place has its own controls so “turn” always acts on the ghost, never the last copy. */
+.worldmap__placing {
+  position: absolute;
+  z-index: 3;
+  bottom: 3.4rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  width: max-content;
+  max-width: calc(100% - 1rem);
+  gap: 0.2rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--panel);
+  border-radius: var(--radius-md);
+  box-shadow: 0 3px 14px rgb(0 0 0 / 0.3);
+  padding: 3px;
+  cursor: default;
+}
+
+.worldmap__placing button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.4rem 0.55rem;
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  border: 0;
+  background: var(--raised);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.worldmap__placing .worldmap__choose {
+  display: block;
+  min-width: 0;
+  color: var(--accent);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  background: transparent;
+}
+
+.worldmap__placing button:hover {
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+}
+
+.worldmap__touch-hint { display: none; }
+@media (pointer: coarse), (max-width: 760px) {
+  .worldmap__touch-hint { display: inline; }
+  .worldmap__pointer-hint { display: none; }
+  .worldmap__readout { overflow: hidden; white-space: nowrap; }
+  .worldmap__readout-ground { display: none; }
+  .regionnav { max-height: calc(100% - 1.2rem); overflow-y: auto; }
+}
+@container studio-stage (max-width: 470px) {
+  .world__stage-size, .world__stage-spacer { display: none; }
+  .studio .workspace .world__stage-bar { gap: 4px; }
+  .studio .workspace .world__stage-bar .ui-bar { padding-inline: 2px; }
+}
+.studio .workspace .world-ground-choice {
+  max-width: 115px;
+  height: 31px;
+  padding: 3px 6px;
+}
+.world-height-choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.world-height-choice input { width: 82px; }
+@container studio-stage (max-width: 470px) {
+  .world-height-choice { order: 2; flex: 1 0 100%; }
+  .world-height-choice input { flex: 1; }
+  .studio .workspace .world-ground-choice { order: 2; }
+}

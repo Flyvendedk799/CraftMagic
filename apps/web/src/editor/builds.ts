@@ -349,6 +349,18 @@ function nextGeneratedId(): string {
   return `${GENERATED_PREFIX}${highest + 1}`;
 }
 
+// Reopening an unchanged floorplan should return to its existing block edits.
+// Changed geometry gets a separate snapshot so earlier hand edits remain recoverable.
+const planSnapshots = new Map<string, string>();
+export function registerPlanBuild(planId: string, program: BuildProgram): string {
+  const previous = planSnapshots.get(planId);
+  if (previous && generated.has(previous) &&
+      JSON.stringify(generated.get(previous)) === JSON.stringify(program)) return previous;
+  const id = registerGeneratedBuild(program);
+  planSnapshots.set(planId, id);
+  return id;
+}
+
 export function registerGeneratedBuild(program: BuildProgram): string {
   restore();
   const id = nextGeneratedId();

@@ -1,5 +1,5 @@
 import { MaterialBrowser } from '../studio/workspace/MaterialBrowser.js';
-import { DockItem } from '../studio/workspace/Docks.js';
+import { DockItem, useCanvasLayout } from '../studio/workspace/Docks.js';
 /**
  * The editor page.
  *
@@ -82,7 +82,6 @@ import { ShortcutHelp } from './ShortcutHelp.js';
 import { EDITOR_SHORTCUTS, EDITOR_SHORTCUT_FOOT } from './shortcuts.js';
 import { BuildMenu, type BuildOption } from './BuildMenu.js';
 import { ToolPalette, type RegionAction } from './ToolPalette.js';
-import { ToolIcon } from './ToolIcons.js';
 import { TOOLS, toolForKey, TOOL_BY_ID, type ToolId } from './toolset.js';
 import { ViewportStatus } from './ViewportStatus.js';
 import { InspectorLayers } from './InspectorLayers.js';
@@ -113,7 +112,7 @@ import { useGeneration, type GenerationResult } from '../generate/useGeneration.
 import { AccountPanel } from '../library/AccountPanel.js';
 import { useAuth } from '../library/auth.js';
 import { AppNav } from '../shell/AppNav.js';
-import { openInBuild, placeOnMap } from '../studio/handoff.js';
+import { lastMapId, openInBuild, placeOnMap } from '../studio/handoff.js';
 import type { VoxelHit } from './raycast.js';
 import { isTextEntry } from '../studio/undoKeys.js';
 import './editor.css';
@@ -500,7 +499,13 @@ export function EditorPage() {
   // --- editing ------------------------------------------------------------
 
   const [tool, setTool] = useState<ToolId>('place');
+  const showCanvas = useCanvasLayout()?.showCanvas;
   const [block, setBlock] = useState<string>(DEFAULT_BLOCK);
+  const [recentBlocks, setRecentBlocks] = useState<string[]>([]);
+  useEffect(() => {
+    setRecentBlocks(previous => previous[0] === block ? previous
+      : [block, ...previous.filter(item => item !== block)].slice(0, 6));
+  }, [block]);
   /**
    * The box the Box tool has standing, if any.
    *
@@ -519,7 +524,17 @@ export function EditorPage() {
   const [dragGhost, setDragGhost] = useState<{ dx: number; dy: number; dz: number } | null>(null);
   /** Where the single block being carried would land, while it is in the air. */
   const [carryTo, setCarryTo] = useState<BoxCorner | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  // A repeated gesture should restart the message timer even if its wording is identical.
+  const [feedback, setFeedback] = useState<{ message: string } | null>(null);
+  const setNotice = useCallback((message: string | null) => {
+    setFeedback(message ? { message } : null);
+  }, []);
+  const notice = feedback?.message ?? null;
+  useEffect(() => {
+    if (!feedback) return;
+    const timeout = window.setTimeout(() => setFeedback(null), 4200);
+    return () => window.clearTimeout(timeout);
+  }, [feedback]);
   const [brushRadius, setBrushRadius] = useState(0);
   const [brushShape, setBrushShape] = useState<BrushShape>('ball');
   const [clip, setClip] = useState<Clip | null>(null);
@@ -553,13 +568,21 @@ export function EditorPage() {
 
   const onTool = useCallback((next: ToolId) => {
     assembly.skip();
+    showCanvas?.();
     setTool(next);
     setAnchor(null);
     setNotice(null);
     // The box belongs to the Box tool. Leaving it drawn behind a brush would be a selection
     // nothing on screen could act on.
     if (next !== 'select') setRegion(null);
-  }, [assembly.skip]);
+  }, [assembly.skip, showCanvas]);
+
+  const chooseMaterial = (next: string) => {
+    setBlock(next);
+    // Keep an active selection so Fill still targets the box.
+    if (!TOOL_BY_ID[tool].needsBlock && !(tool === 'select' && region)) onTool('place');
+    else showCanvas?.();
+  };
 
   // The screenshot-taker the canvas hands over on mount. A ref, not state: nothing renders
   // differently for having it, and it changes on every canvas remount.
@@ -628,8 +651,7 @@ export function EditorPage() {
         try {
           const copied = copyRegion(grid, region.min, region.max);
           setClip(copied);
-          // Straight to the tool that uses it: copying is never the goal, and the box is left
-          // standing so coming back to it costs nothing.
+          // The copied region remains selected for returning to Box.
           setTool('stamp');
           if (action === 'cut') {
             session.apply(boxEdit(grid, region.min, region.max, 'clear', 0));
@@ -644,25 +666,29 @@ export function EditorPage() {
       }
 
       if (action === 'rotate' || action === 'mirrorX' || action === 'mirrorZ') {
-        // In-place transform = copy → clear → stamp back, recentred about the box's own
-        // middle so a rotated wing pivots where it stands instead of walking to a corner.
-        // Two ops on the undo stack (the clear and the stamp), which is honest: undo once
-        // and the transformed copy lifts off, undo twice and the original is back.
+        // Rotate about the box centre and keep the whole transformation in one undo step.
         try {
           const copied = copyRegion(grid, region.min, region.max);
           const transformed =
             action === 'rotate'
               ? rotateClip(copied, 1)
               : mirrorClip(copied, action === 'mirrorX' ? 'x' : 'z');
-          session.apply(boxEdit(grid, region.min, region.max, 'clear', 0));
           const at = {
-            x: Math.max(0, Math.round((bounds.min.x + bounds.max.x) / 2 - (transformed.size.x - 1) / 2)),
+            x: Math.round((bounds.min.x + bounds.max.x - transformed.size.x + 1) / 2),
             y: bounds.min.y,
-            z: Math.max(0, Math.round((bounds.min.z + bounds.max.z) / 2 - (transformed.size.z - 1) / 2)),
+            z: Math.round((bounds.min.z + bounds.max.z - transformed.size.z + 1) / 2),
           };
-          const result = stampEdit(grid, transformed, at, session.resolveBlock, 'merge');
-          session.apply(result.op);
           const landed = stampBounds(transformed, at);
+          if (at.x < 0 || at.z < 0 || landed.max.x >= grid.size.x || landed.max.z >= grid.size.z) {
+            setNotice('The rotation would leave the plot. Move the box away from the edge and try again.');
+            return;
+          }
+          const result = stampEdit(grid, transformed, at, session.resolveBlock, 'merge', bounds);
+          if (result.truncated) {
+            setNotice('The palette is full. The selection was left unchanged.');
+            return;
+          }
+          session.apply(result.op);
           setRegion({ min: landed.min, max: landed.max });
           setNotice(
             action === 'rotate'
@@ -979,8 +1005,9 @@ export function EditorPage() {
   // new one, where the same coordinates mean something else entirely.
   useEffect(() => {
     setAnchor(null);
+    setRegion(null);
     setNotice(null);
-  }, [grid]);
+  }, [grid, setNotice]);
 
   const preview = useMemo(
     () => previewFor({ grid, tool, hover, anchor, radius: brushRadius, shape: brushShape, clip }),
@@ -1014,10 +1041,10 @@ export function EditorPage() {
     if (event.ctrlKey || event.metaKey) {
       if (event.altKey) return;
       const key = event.key.toLowerCase();
-      if (key === 'c' && region) {
+      if (key === 'c' && region && tool === 'select') {
         event.preventDefault();
         regionAction('copy');
-      } else if (key === 'x' && region) {
+      } else if (key === 'x' && region && tool === 'select') {
         event.preventDefault();
         regionAction('cut');
       } else if (key === 'v') {
@@ -1061,7 +1088,7 @@ export function EditorPage() {
     // The standing box moves with the arrows: east–west and north–south on the arrows,
     // up and down on Page Up and Page Down, four at a time with Shift. Six buttons in the
     // panel did this before, and nothing on the keyboard did.
-    if (region) {
+    if (region && tool === 'select') {
       const step = event.shiftKey ? 4 : 1;
       const move: Record<string, [number, number, number]> = {
         ArrowLeft: [-step, 0, 0],
@@ -1123,7 +1150,7 @@ export function EditorPage() {
       case 'F':
         // The selection when there is one — that is what you are looking at — and the whole
         // build otherwise.
-        if (region) {
+        if (region && tool === 'select') {
           const bounds = boxBounds(grid, region.min, region.max);
           setView((prev) => ({ kind: 'iso', nonce: (prev?.nonce ?? 0) + 1, focus: bounds }));
         } else {
@@ -1446,7 +1473,7 @@ export function EditorPage() {
           onStroke={ghost || assembly.assembling ? undefined : strokable ? onStroke : undefined}
           onPick={ghost ? undefined : assembly.assembling ? assembly.skip : onPick}
           marker={ghost ? null : anchor}
-          region={ghost ? null : (partHighlight ?? draggedRegion)}
+          region={ghost ? null : (partHighlight ?? (tool === 'select' ? draggedRegion : null))}
           regionDrag={!ghost && !assembly.assembling && tool === 'select'}
           dragMode={
             ghost || assembly.assembling ? 'none' : TOOL_BY_ID[tool].drag === 'region' ? 'none' : TOOL_BY_ID[tool].drag
@@ -1464,11 +1491,16 @@ export function EditorPage() {
         {/* Viewport status HUD: Immediate, decluttered visual feedback for active tool,
             active material swatch preview, brush/symmetry state, and active layer. */}
         <ViewportStatus
+          onTool={onTool}
+          onStep={stepBrush}
+          recent={recentBlocks}
+          onMaterial={chooseMaterial}
+          onShape={() => setBrushShape(shape => shape === 'ball' ? 'cube' : 'ball')}
           tool={tool}
           block={block}
           brushRadius={brushRadius}
           brushShape={brushShape}
-          symmetry={symmetry}
+          symmetry={symmetry && Boolean(TOOL_IMPL[tool].mirrorable)}
           layer={layer}
           isolate={isolate}
           topLayer={topLayer}
@@ -1516,7 +1548,7 @@ export function EditorPage() {
             </label>
           }
         />
-        <MaterialBrowser value={block} onChange={setBlock}/></DockItem>
+        <MaterialBrowser value={block} onChange={chooseMaterial}/></DockItem>
         {importError && (
           <DockItem id="assets"><p className="tools__notice" role="alert">{importError}</p></DockItem>
         )}
@@ -1526,7 +1558,7 @@ export function EditorPage() {
           tool={tool}
           onTool={onTool}
           block={block}
-          onBlock={setBlock}
+          onBlock={chooseMaterial}
           region={region}
           regionFilled={regionFilled}
           onRegionAction={regionAction}
@@ -1537,7 +1569,7 @@ export function EditorPage() {
             setNotice(null);
           }}
           anchor={anchor}
-          onClearAnchor={() => setAnchor(null)}
+          onClearAnchor={() => { setAnchor(null); setNotice(null); }}
           familyMode={familyMode}
           onFamilyMode={setFamilyMode}
           brushRadius={brushRadius}
@@ -1805,7 +1837,7 @@ export function EditorPage() {
             libraryRowId(buildId) ? (
               <p className="save__note">
                 Already in your library ·{' '}
-                <Link className="save__inline" to={placeOnMap(libraryRowId(buildId)!)}>
+                <Link className="save__inline" to={placeOnMap(libraryRowId(buildId)!, lastMapId())}>
                   place it on a map
                 </Link>
               </p>
@@ -1828,8 +1860,19 @@ export function EditorPage() {
 
       {/* The one line that is always on screen, so it carries what the pointer is over and
           what the next click would do — the two things a HUD panel is too far away to say. */}
-      <aside className="hover-readout">
-        {hover ? (
+      <aside className="hover-readout" data-actionable={Boolean(notice || (region && tool === 'select') || anchor)}>
+        {notice && <span className="build-feedback" role="status">{notice}</span>}
+        {region && tool === 'select' && !ghost && !assembly.assembling ? (
+          <div className="build-selection" role="group" aria-label="Selection actions">
+            <span title="Drag to move · Arrow keys to nudge · F to frame">
+              {region.max.x - region.min.x + 1}×{region.max.y - region.min.y + 1}×{region.max.z - region.min.z + 1}
+            </span>
+            <button type="button" onClick={() => regionAction('fill')} title={`Fill with ${displayName(block)}`}>Fill</button>
+            <button type="button" onClick={() => regionAction('copy')} title="Copy and switch to Stamp (Ctrl+C)">Copy</button>
+            <button type="button" onClick={() => regionAction('rotate')} title="Rotate selection clockwise">↻ 90°</button>
+            <button type="button" onClick={() => { setRegion(null); setNotice(null); }} title="Deselect (Esc)" aria-label="Deselect box">×</button>
+          </div>
+        ) : hover ? (
           <>
             <strong>{hoverBlock}</strong>
             {hover.x}, {hover.y}, {hover.z} · {hover.face}
@@ -1840,10 +1883,16 @@ export function EditorPage() {
             {/* Two facts, and which two depends on the tool. A line that still said "drag to
                 orbit" under a tool whose drag paints would be teaching the wrong gesture, and
                 one that said all four wrapped onto a second row. */}
-            {/* A standing box changes what the keyboard does, and nothing on screen said so —
-                the arrows, Delete and Ctrl+C were found by accident or not at all. */}
-            {region ? (
-              <>arrows move it · Del clears · Ctrl+C copies · F frames · Esc lets go</>
+            {tool === 'stamp' && clip ? (
+              <>Click to stamp · R rotates · M mirrors</>
+            ) : tool === 'stamp' ? (
+              <>Select with Box (1), then copy to stamp</>
+            ) : tool === 'select' ? (
+              <>Drag to select · right-drag to orbit</>
+            ) : anchor && tool === 'line' ? (
+              <>Click the other end · Esc cancels</>
+            ) : session.blockCount === 0 && tool === 'place' ? (
+              <>Click the grid to start · drag to paint · right-drag to orbit</>
             ) : TOOL_BY_ID[tool].dragVerb ? (
               <>
                 drag to {TOOL_BY_ID[tool].dragVerb} · click to {TOOL_BY_ID[tool].verb} ·

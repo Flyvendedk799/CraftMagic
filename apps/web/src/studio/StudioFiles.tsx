@@ -71,6 +71,8 @@ function formatTimestamp(iso: string | null | undefined): string {
 }
 
 export function StudioFiles(props: StudioFilesProps) {
+  const search = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [storageFilter, setStorageFilter] = useState<StorageFilter>('all');
@@ -127,38 +129,67 @@ export function StudioFiles(props: StudioFilesProps) {
     [safePlans],
   );
 
-  const counts = useMemo(() => {
-    return {
-      kind: {
-        all: files.length,
-        builds: files.filter((f) => f.kind === 'library' || f.kind === 'browserBuild').length,
-        plans: files.filter((f) => f.kind === 'plan').length,
-        maps: files.filter((f) => f.kind === 'map').length,
-      },
-      storage: {
-        all: files.length,
-        device: files.filter((f) => f.storage === 'device').length,
-        account: files.filter((f) => f.storage === 'account').length,
-      },
-    };
-  }, [files]);
+  // Each filter shows the number of matches under the other active filters.
+  const { visible, counts } = useMemo(() => {
+    const kind = { all: 0, builds: 0, plans: 0, maps: 0 };
+    const storage = { all: 0, device: 0, account: 0 };
+    const visible = filterFiles(files, query, 'all', sort).filter((file) => {
+      const group = file.kind === 'plan' ? 'plans' : file.kind === 'map' ? 'maps' : 'builds';
+      const matchesStorage = storageFilter === 'all' || storageFilter === file.storage;
+      const matchesKind = kindFilter === 'all' || kindFilter === group;
+      if (matchesStorage) {
+        kind.all++;
+        kind[group]++;
+      }
+      if (matchesKind) {
+        storage.all++;
+        storage[file.storage]++;
+      }
+      return matchesKind && matchesStorage;
+    });
+    return { visible, counts: { kind, storage } };
+  }, [files, query, kindFilter, sort, storageFilter]);
 
-  const visible = useMemo(
-    () => filterFiles(files, query, kindFilter, sort, storageFilter),
-    [files, query, kindFilter, sort, storageFilter],
-  );
+  const current = visible.find((file) => file.key === selected) ?? null;
 
-  const current = files.find((file) => file.key === selected) ?? null;
+  const cancelEdit = () => {
+    setOperation(null);
+    setError(null);
+    setRenamingKey(null);
+    setRenameError(null);
+  };
+
+  useEffect(() => {
+    if (selected && !current && !pending) {
+      setSelected(null);
+      cancelEdit();
+    }
+  }, [selected, current, pending]);
+
+  const clearSearch = () => {
+    setQuery('');
+    search.current?.focus();
+  };
 
   const select = (file: StudioFile) => {
     if (pending) return;
+    cancelEdit();
     setSelected(file.key);
-    setOperation(null);
-    setError(null);
+  };
+
+  const focusResult = (index: number) => {
+    const file = visible[index];
+    const card = results.current?.children.item(index);
+    if (file && card instanceof HTMLElement) {
+      select(file);
+      card.focus();
+    } else if (index < 0) {
+      search.current?.focus();
+    }
   };
 
   const startRename = (file: StudioFile) => {
-    setSelected(file.key);
+    select(file);
     setRenamingKey(file.key);
     setRenameName(file.title);
     setRenameError(null);
@@ -289,7 +320,27 @@ export function StudioFiles(props: StudioFilesProps) {
           <div className="workspace-files__search-wrap">
             <StudioIcon name="search" />
             <input
+              ref={search}
               type="search"
+              data-own-escape={query ? '' : undefined}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || pending) return;
+                if (event.key === 'Escape' && query) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  clearSearch();
+                  return;
+                }
+                const first = visible[0];
+                if (!first || props.loading || deletingFile) return;
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  focusResult(0);
+                } else if (event.key === 'Enter' && query.trim()) {
+                  event.preventDefault();
+                  props.onOpen(first.href);
+                }
+              }}
               autoFocus
               placeholder="Find a structure, floorplan or world…"
               aria-label="Find Studio work"
@@ -302,7 +353,7 @@ export function StudioFiles(props: StudioFilesProps) {
                 className="workspace-files__search-clear"
                 aria-label="Clear search"
                 title="Clear search"
-                onClick={() => setQuery('')}
+                onClick={clearSearch}
               >
                 <StudioIcon name="close" />
               </button>
@@ -419,10 +470,11 @@ export function StudioFiles(props: StudioFilesProps) {
             ) : visible.length ? (
               <div
                 className={`workspace-files__results workspace-files__results--${view}`}
+                ref={results}
                 role="list"
                 aria-label="Studio files"
               >
-                {visible.map((file) => {
+                {visible.map((file, index) => {
                   const isRenaming = renamingKey === file.key;
                   const isSelected = selected === file.key;
                   return (
@@ -437,12 +489,21 @@ export function StudioFiles(props: StudioFilesProps) {
                       onClick={() => select(file)}
                       onDoubleClick={(e) => {
                         if ((e.target as HTMLElement).closest('button, input, form')) return;
-                        if (!pending) props.onOpen(file.href);
+                        if (!pending && !isRenaming) props.onOpen(file.href);
                       }}
                       onKeyDown={(e) => {
-                        if (e.target !== e.currentTarget) return;
-                        if (e.key === 'Enter' && !isRenaming) {
+                        if (e.target !== e.currentTarget || pending || isRenaming || deletingFile) return;
+                        if (e.key === 'Enter') {
                           props.onOpen(file.href);
+                        } else if (e.key === ' ') {
+                          e.preventDefault();
+                          select(file);
+                        } else if (e.key === 'F2') {
+                          e.preventDefault();
+                          startRename(file);
+                        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          focusResult(index + (e.key === 'ArrowDown' ? 1 : -1));
                         }
                       }}
                     >
@@ -496,21 +557,22 @@ export function StudioFiles(props: StudioFilesProps) {
                               void applyInlineRename(file);
                             }}
                             onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape' && !pending) {
+                                e.stopPropagation();
+                                cancelEdit();
+                                e.currentTarget.closest<HTMLElement>('[role="listitem"]')?.focus();
+                              }
+                            }}
                           >
                             <input
                               autoFocus
+                              onFocus={(event) => event.target.select()}
                               value={renameName}
                               maxLength={120}
                               disabled={pending}
                               aria-label={`Enter new name for ${file.title}`}
                               onChange={(e) => setRenameName(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Escape') {
-                                  e.stopPropagation();
-                                  setRenamingKey(null);
-                                  setRenameError(null);
-                                }
-                              }}
                             />
                             <div className="workspace-file__inline-rename-buttons">
                               <button
@@ -581,6 +643,7 @@ export function StudioFiles(props: StudioFilesProps) {
                       >
                         <button
                           type="button"
+                          disabled={pending || isRenaming}
                           className="workspace-file__action-btn workspace-file__action-btn--open"
                           title="Open file"
                           aria-label={`Open ${file.title}`}
@@ -594,6 +657,7 @@ export function StudioFiles(props: StudioFilesProps) {
                         </button>
                         <button
                           type="button"
+                          disabled={pending || isRenaming}
                           className="workspace-file__action-btn workspace-file__action-btn--rename"
                           title="Rename file"
                           aria-label={`Rename ${file.title}`}
@@ -607,11 +671,13 @@ export function StudioFiles(props: StudioFilesProps) {
                         </button>
                         <button
                           type="button"
+                          disabled={pending || isRenaming}
                           className="workspace-file__action-btn workspace-file__action-btn--delete"
                           title="Delete file"
                           aria-label={`Delete ${file.title}`}
                           onClick={(e) => {
                             e.stopPropagation();
+                            cancelEdit();
                             setDeleteError(null);
                             setDeletingFile(file);
                           }}
@@ -643,7 +709,7 @@ export function StudioFiles(props: StudioFilesProps) {
                       type="button"
                       className="workspace-files__btn"
                       onClick={() => {
-                        setQuery('');
+                        clearSearch();
                         setKindFilter('all');
                         setStorageFilter('all');
                       }}
@@ -729,7 +795,7 @@ export function StudioFiles(props: StudioFilesProps) {
 
         {/* Selection Bar */}
         <div className="workspace-files__selection">
-          {current ? (
+          {current && !props.loading ? (
             <>
               <div className="workspace-files__selection-info">
                 <strong>{current.title}</strong>
@@ -743,7 +809,7 @@ export function StudioFiles(props: StudioFilesProps) {
                   {current.updatedAt ? ` · ${formatTimestamp(current.updatedAt)}` : ''}
                 </small>
               </div>
-              {!operation ? (
+              {renamingKey ? null : !operation ? (
                 <div className="workspace-files__selection-actions">
                   <button
                     type="button"
@@ -771,6 +837,7 @@ export function StudioFiles(props: StudioFilesProps) {
                   {current.planHref && (
                     <button
                       type="button"
+                      disabled={pending}
                       onClick={() => props.onOpen(current.planHref!)}
                     >
                       <StudioIcon name="plan" />
@@ -780,6 +847,7 @@ export function StudioFiles(props: StudioFilesProps) {
                   <button
                     type="button"
                     className="workspace-files__open workspace-primary"
+                    disabled={pending}
                     onClick={() => props.onOpen(current.href)}
                   >
                     Open <StudioIcon name="arrow" />
@@ -788,6 +856,14 @@ export function StudioFiles(props: StudioFilesProps) {
               ) : (
                 <form
                   className="workspace-files__selection-form"
+                  data-own-escape=""
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && !pending) {
+                      event.stopPropagation();
+                      cancelEdit();
+                      results.current?.querySelector<HTMLElement>('[data-selected="true"]')?.focus();
+                    }
+                  }}
                   onSubmit={(event) => {
                     event.preventDefault();
                     void applyBottomAction();
@@ -797,6 +873,7 @@ export function StudioFiles(props: StudioFilesProps) {
                     <input
                       autoFocus
                       aria-label="New file name"
+                      onFocus={(event) => event.target.select()}
                       value={name}
                       maxLength={120}
                       disabled={pending}
@@ -807,6 +884,7 @@ export function StudioFiles(props: StudioFilesProps) {
                   )}
                   <button
                     type="button"
+                    autoFocus={operation === 'delete'}
                     disabled={pending}
                     onClick={() => {
                       setOperation(null);
@@ -827,7 +905,14 @@ export function StudioFiles(props: StudioFilesProps) {
             </>
           ) : (
             <p className="workspace-files__selection-hint">
-              Select a file to inspect details, rename or delete. Double-click opens directly.
+              {!props.loading && visible.length > 0 && (
+                <span aria-live="polite">
+                  {visible.length} {visible.length === 1 ? 'file' : 'files'} ·{' '}
+                  {query.trim()
+                    ? 'Enter opens the first match. ↓ selects it. Esc clears search.'
+                    : 'Double-click to open, or use ↑ and ↓ to select, Enter to open and F2 to rename.'}
+                </span>
+              )}
             </p>
           )}
         </div>

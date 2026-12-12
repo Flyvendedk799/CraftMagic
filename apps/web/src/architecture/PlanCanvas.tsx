@@ -85,6 +85,7 @@ export interface PlanCanvasProps {
    * does not, and the wrong building appearing under the cursor is worse than being asked.
    */
   placeChoice?: PlaceChoice | null;
+  furniture?: { itemId: string; facing: Face };
   /**
    * True footprints for placed builds whose blocks have arrived, by item id.
    *
@@ -150,6 +151,7 @@ export function PlanCanvas({
   floorIndex,
   tool,
   placeChoice = null,
+  furniture = { itemId: 'chair', facing: 'south' },
   placeSizes,
   selectedIds,
   unreachable,
@@ -238,7 +240,29 @@ export function PlanCanvas({
   // yank the view out from under a drag. `planId` catches loading a different plan entirely.
   //
   // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
-  useEffect(fitToContent, [plan.id, plan.site.x, plan.site.z]);
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || typeof ResizeObserver === 'undefined') {
+      fitToContent();
+      return;
+    }
+    let previous: { width: number; height: number } | undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const rect = entry?.contentRect;
+      if (!rect?.width || !rect.height) return;
+      const before = previous;
+      previous = rect;
+      // The first measurement may arrive after leaving a 3D-only layout.
+      if (!before) fitToContent();
+      else setView(current => ({
+        ...current,
+        ox: current.ox + (before.width - rect.width) / (2 * current.scale),
+        oz: current.oz + (before.height - rect.height) / (2 * current.scale),
+      }));
+    });
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, [plan.id, plan.site.x, plan.site.z]);
 
   // The page asks for a re-frame by bumping a nonce, the same convention the 3D canvas uses
   // for its view presets: pressing "Fit" twice has to work, and a boolean cannot say that.
@@ -281,14 +305,14 @@ export function PlanCanvas({
     (event: React.PointerEvent<SVGSVGElement>) => {
       // Middle button and space-less right-drag pan, matching every other plan tool. Panning
       // with a modifier only would make a 192-block site unusable on a trackpad.
-      if (event.button === 1 || event.button === 2) {
+      if (event.button === 1 || event.button === 2 || (tool === 'pan' && event.button === 0)) {
         event.preventDefault();
         setDrag({
           kind: 'pan',
           fromClient: { x: event.clientX, z: event.clientY },
           view: { ox: view.ox, oz: view.oz },
         });
-        (event.target as Element).setPointerCapture?.(event.pointerId);
+        event.currentTarget.setPointerCapture?.(event.pointerId);
         return;
       }
       if (event.button !== 0) return;
@@ -334,6 +358,7 @@ export function PlanCanvas({
       }
 
       if (isDragTool(tool)) {
+        onNotice(null);
         setDrag({ kind: 'draw', from: at, to: at });
         return;
       }
@@ -343,7 +368,7 @@ export function PlanCanvas({
     },
     // `placeAt` is defined below and stable enough for this to be honest; see the note there.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tool, items, selectedId, plan.wallThickness, view, toPlan, onSelect, onBeginGesture],
+    [tool, items, selectedId, selectedSet, plan, view, toPlan, onSelect, onBeginGesture, placeChoice, furniture, runs, onCreate, onNotice],
   );
 
   const onPointerMove = useCallback(
@@ -517,10 +542,10 @@ export function PlanCanvas({
     }
 
     if (tool === 'furnish') {
-      const item = createFurnish(at.x, at.z);
+      const item = createFurnish(at.x, at.z, furniture);
       onCreate(item);
       onSelect(item.id);
-      onNotice('Placed. Pick the piece and turn it in the inspector.');
+      onNotice(null);
       return;
     }
 
@@ -551,7 +576,7 @@ export function PlanCanvas({
     selectedIds.length > 1
       ? selectionBounds(items, selectedIds, plan.wallThickness, plan.storeyHeight)
       : null;
-  const ghost = cursor && !drag ? ghostFor(tool, cursor, plan, runs, placeChoice) : null;
+  const ghost = cursor && !drag ? ghostFor(tool, cursor, plan, runs, placeChoice, furniture) : null;
 
   const selectedItem = selectedId ? items.find((entry) => entry.id === selectedId) ?? null : null;
 
@@ -605,6 +630,8 @@ export function PlanCanvas({
       ref={svgRef}
       className="plan"
       data-tool={tool}
+      data-dragging={drag !== null}
+      onPointerCancel={() => { setDrag(null); setCursor(null); onHover?.(null); }}
       onWheel={onWheel}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -702,6 +729,7 @@ export function PlanCanvas({
             width={draft.w}
             height={draft.d}
             className="plan__draft"
+            data-invalid={tool === 'room' && (draft.w < 3 || draft.d < 3)}
             vectorEffect="non-scaling-stroke"
           />
         )}
@@ -794,8 +822,11 @@ function badgeFor(
     // The snapped rect, like everything else that describes this gesture — the readout is
     // the most explicit of the four, so it is the one a wrong number is least forgivable in.
     const rect = draftFor(tool, drag.from, drag.to, plan, items);
+    if (tool === 'room' && (rect.w < 3 || rect.d < 3)) {
+      return [`${rect.w} × ${rect.d}`, 'Drag to at least 3 × 3'];
+    }
     const inner = Math.max(0, rect.w - plan.wallThickness * 2) * Math.max(0, rect.d - plan.wallThickness * 2);
-    return inner > 0
+    return tool === 'room' && inner > 0
       ? [`${rect.w} × ${rect.d}`, `${inner} blocks inside`]
       : [`${rect.w} × ${rect.d}`];
   }
@@ -992,6 +1023,7 @@ function ghostFor(
   plan: LayoutPlan,
   runs: ReturnType<typeof wallRuns>,
   placeChoice: PlaceChoice | null,
+  furniture: NonNullable<PlanCanvasProps['furniture']>,
 ): Rect | null {
   if (tool === 'door' || tool === 'window') {
     const span = tool === 'door' ? 1 : 2;
@@ -1003,7 +1035,7 @@ function ghostFor(
   }
   if (tool === 'stair') return stairFootprint(at.x, at.z, 'south', 2, plan.storeyHeight);
   if (tool === 'column') return { x: at.x, z: at.z, w: 1, d: 1 };
-  if (tool === 'furnish') return furnishingFootprint(furnishingById('chair'), at.x, at.z, 'south');
+  if (tool === 'furnish') return furnishingFootprint(furnishingById(furniture.itemId), at.x, at.z, furniture.facing);
   // The real footprint of the build that is about to be dropped — this is the one ghost that
   // is worth being exact, because a saved building can be twenty blocks across and "where
   // will it actually reach" is the whole question being asked before the click.

@@ -14,6 +14,7 @@
  */
 
 import {
+  addItem,
   createDoor,
   createColumn,
   createFloor,
@@ -161,4 +162,14 @@ export const TEMPLATES: readonly Template[] = [
 
 export function templateById(id: string): Template | undefined {
   return TEMPLATES.find((template) => template.id === id);
+}
+
+
+/** One undoable addition to the current document, preserving site, kit and draft identity. */
+export function addStarterRoom(plan: LayoutPlan) {
+  const x = Math.floor((plan.site.x - 10) / 2);
+  const z = Math.floor((plan.site.z - 8) / 2);
+  const room = createRoom({ x, z, w: 10, d: 8 });
+  const door = createDoor(x + 4, z + 8 - plan.wallThickness, 'south');
+  return { plan: addItem(addItem(plan, 0, room), 0, door), room };
 }

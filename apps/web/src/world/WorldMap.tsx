@@ -19,7 +19,7 @@
  * see what your own brush just did. Lighting the slope is what makes the ground read.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   columnIndex,
   isEmptyColumn,
@@ -83,7 +83,11 @@ export interface WorldMapProps {
   onPickHeight?: (y: number) => void;
   /** Alt-click with Paint: take the ground under the pointer as the material. */
   onPickStratum?: (index: number) => void;
-  onCommitPlacements: () => void;
+  frameRef?: React.Ref<(placement: WorldPlacement) => void>;
+  onBrowse: () => void;
+  onFinishPlacing: () => void;
+  onTurnGhost: () => void;
+  onCommitPlacements: (id: string, originX: number, originZ: number) => void;
   onBeginStroke: () => TerrainStroke;
   onEndStroke: (stroke: TerrainStroke) => void;
   onTouch: () => void;
@@ -149,6 +153,7 @@ export function WorldMap(props: WorldMapProps) {
     if (!host) return;
     const measure = () => {
       const rect = host.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
       setSize({ w: Math.max(1, Math.round(rect.width)), h: Math.max(1, Math.round(rect.height)) });
     };
     measure();
@@ -171,20 +176,28 @@ export function WorldMap(props: WorldMapProps) {
   // Centre the map the first time it is measured, and whenever the plot changes size — an
   // opened world whose camera sits off its own corner reads as an empty map.
   const fitAll = useCallback(() => {
-    const fit = Math.min(size.w / settings.size.x, size.h / settings.size.z) * 0.9;
-    const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, fit));
-    setView({
-      zoom,
-      x: (size.w - settings.size.x * zoom) / 2,
-      z: (size.h - settings.size.z * zoom) / 2,
-    });
+    setView(fittedMap(size, settings.size.x, settings.size.z));
   }, [settings.size.x, settings.size.z, size.w, size.h]);
 
+  // Keep the same column under the centre when resizing docks or toggling the preview.
+  // A camera still at Fit should continue to show the entire map.
+  const previousFrame = useRef<{ w: number; h: number; x: number; z: number } | null>(null);
   useEffect(() => {
-    fitAll();
-    // Deliberately not on the view: this is the reset, and it runs only when the map or the
-    // box it is drawn in changes size.
-  }, [fitAll]);
+    const before = previousFrame.current;
+    const { x, z } = settings.size;
+    previousFrame.current = { ...size, x, z };
+    if (!before || before.x !== x || before.z !== z) {
+      fitAll();
+      return;
+    }
+    const fit = fittedMap(before, x, z);
+    setView(current => {
+      if (current.zoom === fit.zoom && current.x === fit.x && current.z === fit.z) {
+        return fittedMap(size, x, z);
+      }
+      return { ...current, x: current.x + (size.w - before.w) / 2, z: current.z + (size.h - before.h) / 2 };
+    });
+  }, [fitAll, settings.size.x, settings.size.z, size.w, size.h]);
 
   /** Bring one building to the middle of the map at a zoom where it is a thing, not a dot. */
   const frame = useCallback(
@@ -200,6 +213,8 @@ export function WorldMap(props: WorldMapProps) {
     },
     [size.w, size.h],
   );
+
+  useImperativeHandle(props.frameRef, () => frame, [frame]);
 
   /** Zoom by a factor about a point on screen — the middle, when it is a button. */
   const zoomBy = useCallback(
@@ -439,10 +454,6 @@ export function WorldMap(props: WorldMapProps) {
 
       if (tool === 'select') {
         const hit = hitPlacement(doc, world.x, world.z);
-        if (event.detail >= 2 && hit && props.onOpen) {
-          props.onOpen(hit);
-          return;
-        }
         props.onSelect(hit?.id ?? null);
         if (hit) {
           drag.current = {
@@ -457,6 +468,7 @@ export function WorldMap(props: WorldMapProps) {
       }
 
       if (tool === 'place') {
+        if (columnIndex(settings, world.x, world.z) < 0) return;
         // A click, not a drag: a building is dropped where you point rather than painted along
         // a stroke. Falling through to the terrain path — which is what happened before this
         // branch existed — ran a brush whose tool matched none of the write cases, so Place
@@ -466,7 +478,7 @@ export function WorldMap(props: WorldMapProps) {
         // Dropping a building is an edit like any other, so the 3D check moves to it. Without
         // this the preview stays wherever the last brush stroke was, and a component placed
         // in another region simply never appears — which reads as a placement that failed.
-        props.onEdited(world.x, world.z);
+        if (props.armed) props.onEdited(world.x, world.z);
         return;
       }
 
@@ -524,6 +536,7 @@ export function WorldMap(props: WorldMapProps) {
       }
 
       if (active.kind === 'move') {
+        if (active.lastX === world.x && active.lastZ === world.z) return;
         active.lastX = world.x;
         active.lastZ = world.z;
         props.onMovePlacement(
@@ -567,7 +580,7 @@ export function WorldMap(props: WorldMapProps) {
       }
       if (!active) return;
       if (active.kind === 'terrain') props.onEndStroke(active.stroke);
-      else if (active.kind === 'move') props.onCommitPlacements();
+      else if (active.kind === 'move') props.onCommitPlacements(active.id, active.originX, active.originZ);
       else if (active.kind === 'carve') props.onCarve(active.cells, targetY, Math.max(1, Math.round(brush.strength)));
       if (active.kind !== 'pan') props.onEdited(active.lastX ?? 0, active.lastZ ?? 0);
     },
@@ -592,12 +605,12 @@ export function WorldMap(props: WorldMapProps) {
 
   /** The Place tool's outline under the pointer, at exactly the corner a click would use. */
   const ghost = useMemo(() => {
-    if (tool !== 'place' || !props.armed || !cursor) return null;
+    if (tool !== 'place' || !props.armed || !cursor || columnIndex(settings, cursor.x, cursor.z) < 0) return null;
     const turned = props.armed.turns === 1 || props.armed.turns === 3;
     const footprint = turned ? { w: props.armed.d, d: props.armed.w } : { w: props.armed.w, d: props.armed.d };
     const corner = dropCorner(cursor.x, cursor.z, footprint, settings.size);
     return { ...corner, ...footprint, name: props.armed.name, turns: props.armed.turns };
-  }, [tool, props.armed, cursor, settings.size]);
+  }, [tool, props.armed, cursor, settings]);
 
   const hoverIndex = cursor ? columnIndex(settings, cursor.x, cursor.z) : -1;
   const hoverHeight = hoverIndex >= 0 ? doc.terrain.height[hoverIndex] ?? settings.minY : null;
@@ -637,6 +650,14 @@ export function WorldMap(props: WorldMapProps) {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onDoubleClick={(event) => {
+        if (tool !== 'select' || !props.onOpen || event.shiftKey || spaceRef.current) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        const point = toWorld(event.clientX - rect.left, event.clientY - rect.top);
+        const hit = hitPlacement(doc, point.x, point.z);
+        if (hit) props.onOpen(hit);
+      }}
       onContextMenu={(event) => event.preventDefault()}
       onPointerLeave={() => {
         setCursor(null);
@@ -764,7 +785,7 @@ export function WorldMap(props: WorldMapProps) {
       {/* The selected building's verbs, on the building. They existed only at the bottom of
           the right-hand dock, under the shelf and the placed list — a long way from the thing
           you had just clicked. */}
-      {toolbarAt && selectedPlacement && (
+      {tool !== 'place' && toolbarAt && selectedPlacement && (
         <div
           className="worldmap__seltools"
           data-side={toolbarAt.above ? 'above' : 'below'}
@@ -804,7 +825,25 @@ export function WorldMap(props: WorldMapProps) {
       {/* The readout and the view controls, on the map rather than in a collapsed panel on the
           other side of the screen. Where the pointer is and how high the ground is there are
           the two facts you want *while* sculpting, so they sit where your eyes already are. */}
-      <div className="worldmap__hud" onPointerDown={(event) => event.stopPropagation()}>
+      {tool === 'place' && (
+        <div className="worldmap__placing" role="group" aria-label="Place components"
+          onPointerDown={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+          onPointerMove={(event) => { event.stopPropagation(); setCursor(null); }}>
+          <button type="button" className="worldmap__choose" onClick={props.onBrowse}
+            title={props.armed ? 'Choose a different component' : 'Browse saved components'}>
+            {props.armed ? `Place ${props.armed.name}` : 'Choose a component'}
+          </button>
+          {props.armed && (
+            <button type="button" onClick={props.onTurnGhost} title="Rotate before placing (R)">
+              <ActionIcon glyph="rotate" />{props.armed.turns * 90}°
+            </button>
+          )}
+          <button type="button" onClick={props.onFinishPlacing} title="Return to Select (Esc)">Done</button>
+        </div>
+      )}
+      <div className="worldmap__hud" onPointerDown={(event) => event.stopPropagation()}
+        onDoubleClick={(event) => event.stopPropagation()}>
         <div className="worldmap__readout" aria-live="off">
           {cursor && hoverHeight !== null ? (
             <>
@@ -815,9 +854,15 @@ export function WorldMap(props: WorldMapProps) {
             </>
           ) : (
             <span className="worldmap__readout-idle">
-              {tool === 'place' && !props.armed
-                ? 'Pick a component in the left dock to place it'
+              <span className="worldmap__touch-hint">
+                {tool === 'place' ? props.armed ? 'Tap to place' : 'Choose a build'
+                  : tool === 'pan' ? 'Drag to pan' : tool === 'select' ? 'Tap a build' : 'Drag to sculpt'}
+              </span>
+              <span className="worldmap__pointer-hint">
+              {tool === 'place'
+                ? props.armed ? 'Click to place · R to turn · Esc to finish' : 'Pick a saved build in Assets'
                 : 'Scroll to zoom · Space-drag to pan · F to fit'}
+              </span>
             </span>
           )}
         </div>
@@ -918,4 +963,9 @@ function hitPlacement(doc: WorldDoc, x: number, z: number): WorldPlacement | nul
 function formatZoom(scale: number): string {
   const percent = scale * 100;
   return percent >= 100 ? `${Math.round(percent)}%` : `${percent.toFixed(percent < 10 ? 1 : 0)}%`;
+}
+
+function fittedMap(size: { w: number; h: number }, x: number, z: number) {
+  const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.min(size.w / x, size.h / z) * 0.9));
+  return { zoom, x: (size.w - x * zoom) / 2, z: (size.h - z * zoom) / 2 };
 }

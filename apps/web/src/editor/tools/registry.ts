@@ -212,7 +212,7 @@ const select: EditorTool = {
 
 const stamp: EditorTool = {
   onClick(ctx, hit) {
-    if (!ctx.clip) return { notice: 'Nothing copied yet — use the Box tool in Copy mode first.' };
+    if (!ctx.clip) return { notice: 'Drag a box around the blocks with Box, then choose Copy.' };
     const cell = placementCell(ctx.grid, hit) ?? hit;
     const result = stampEdit(ctx.grid, ctx.clip, cell, ctx.resolveBlock, ctx.stampMode);
     return {
